@@ -12,6 +12,8 @@ x-common: &common
     COOKIE_SECURE: ${COOKIE_SECURE:-false}
     TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    DEALS_API_TOKEN: ${DEALS_API_TOKEN:-}
+    DEALS_API_USER: ${DEALS_API_USER:-}
   volumes:
     - watcher-data:/data
   read_only: true

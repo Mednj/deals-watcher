@@ -47,6 +47,30 @@ Email/native-alert ingestion is not implemented in this version. No source crede
 - Five-minute watch checks by default. Source fetch minimums are 5 minutes for Dealabs, Vinted and Leboncoin and 4 hours for Easy Cash; these are conservative app limits, not published permission or guaranteed quotas. Shared source checks serve all due watches. Check now respects limits, dates, pauses and checking hours.
 - Failed or partial checks never mark existing offers as sold. Availability remains explicitly unverified or source-reported.
 
+## Deals for AI agents
+
+An AI agent can read the current deals through a small MCP server. It is read-only: the agent can list deals, not change watches, contact sellers or buy.
+
+1. Set `DEALS_API_TOKEN` to at least 32 random characters (`openssl rand -hex 32`) and restart. Without it, `/api/deals` answers 404. `DEALS_API_USER` chooses whose deals are shared, `admin` by default.
+2. On the computer that runs the agent: `python -m pip install -r mcp-server/requirements.txt`
+3. Add the server to the agent's configuration, for example in Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "ps5-deal-watcher": {
+      "command": "python",
+      "args": ["C:\\path\\to\\ps5-deal-watcher\\mcp-server\\server.py"],
+      "env": { "DEAL_WATCHER_URL": "http://127.0.0.1:8765", "DEAL_WATCHER_TOKEN": "<the token>" }
+    }
+  }
+}
+```
+
+The feed has qualified matches of active watches, seen in the last 6 hours, without seller descriptions or locations. The token travels in a header, so use HTTPS, a VPN or the same computer.
+
+[Agent Pay Guard](https://github.com/Mednj/agent-pay-guard) reads the same feed, so an agent can propose one of these deals and you approve a maximum price. It pays with test money only: the real purchase stays yours to make, on the seller's page.
+
 ## Telegram
 
 Use the official [bot tutorial](https://core.telegram.org/bots/tutorial#obtain-your-bot-token) to create a bot through @BotFather. Send your bot a message before testing. Obtain your chat ID locally using the official `getUpdates` endpoint or your trusted Telegram tooling; don't give a third-party website your token. Each account adds its own token and chat ID in Settings. Deal alerts never use another user's Telegram destination.

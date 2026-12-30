@@ -17,7 +17,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import db, service, sources
+from . import api, db, service, sources
 from .models import Watch, Listing, SOURCES, CENTRES, cents
 
 ROOT=Path(__file__).parent
@@ -29,6 +29,7 @@ with db.connect() as conn:
     SECRET=db.settings(conn)['session_key']
 
 app=FastAPI(title='PS5 Deal Watcher',docs_url=None,redoc_url=None,openapi_url=None)
+app.include_router(api.router)
 app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')
 templates=Jinja2Templates(directory=ROOT/'templates')
 templates.env.filters['money']=service.money
@@ -52,7 +53,7 @@ def current_user(request):
 @app.middleware('http')
 async def require_account(request,call_next):
     path=request.url.path
-    public=path.startswith('/static/') or path.startswith('/health/') or path=='/login'
+    public=path.startswith('/static/') or path.startswith('/health/') or path in ('/login','/api/deals') # The API checks its own token.
     if not public and not os.environ.get('APP_AUTH_DISABLED_FOR_TESTS'):
         user=current_user(request)
         if not user:
