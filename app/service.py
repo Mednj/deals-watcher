@@ -15,7 +15,7 @@ def money(value):
     return 'Unknown' if value is None else f'€{value/100:.2f}'
 
 def notification(watch,listing,result):
-    return (f'PS5 Deal Watcher · {watch.name}\n{listing.title}\nSource: {listing.source}\n'
+    return (f'Deals Watcher · {watch.name}\n{listing.title}\nSource: {listing.source}\n'
             f'Item: {money(listing.item_cents)} · Shipping: {money(listing.shipping_cents)}\n'
             f'Delivery fees: {money(listing.fees_cents)} · Pickup fees: {money(listing.pickup_fees_cents)}\n'
             f"{'Advertised item' if watch.qualification=='name-price' else watch.basis+' '+result.route} price: {money(result.total)}\n"

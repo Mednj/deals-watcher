@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 SOURCES = ('dealabs', 'leboncoin', 'vinted', 'easycash')
+PS5_ONLY_SOURCES = ('easycash',)
 HOSTS = {'dealabs': {'www.dealabs.com', 'dealabs.com'},
          'leboncoin': {'www.leboncoin.fr', 'leboncoin.fr'},
          'vinted': {'www.vinted.fr', 'vinted.fr'},
@@ -30,11 +31,14 @@ def listing_url(source: str, url: str) -> str:
     return url
 
 class Watch(BaseModel):
+    # Watches saved before general products existed have no kind: they are all PS5 games.
+    kind: Literal['product', 'ps5-game'] = 'ps5-game'
     name: str = Field(min_length=2, max_length=160)
     aliases: list[str] = Field(default_factory=list, max_length=20)
     edition: str = Field(default='', max_length=100)
     language: str = Field(default='', max_length=60)
     excluded: list[str] = Field(default_factory=list, max_length=30)
+    min_cents: int = Field(default=0, ge=0, le=10000000)
     max_cents: int = Field(ge=1, le=10000000)
     qualification: Literal['name-price', 'strict'] = 'name-price'
     basis: Literal['all-in', 'item'] = 'all-in'
@@ -76,6 +80,13 @@ class Watch(BaseModel):
     def valid(self):
         if any(s not in SOURCES for s in self.sources):
             raise ValueError('Unknown source.')
+        if self.kind == 'product':
+            # The Easy Cash adapter reads one page, and it only lists PS5 games.
+            self.sources = [s for s in self.sources if s not in PS5_ONLY_SOURCES]
+            if not self.sources:
+                raise ValueError('Easy Cash covers PS5 games only. Select another source for this watch.')
+        if self.min_cents > self.max_cents:
+            raise ValueError('The minimum price must not be above the maximum budget.')
         if not self.delivery and not self.pickup:
             raise ValueError('Choose delivery, pickup, or both.')
         if self.pickup and (not self.centres or any(c not in CENTRES for c in self.centres)):

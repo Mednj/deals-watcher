@@ -28,7 +28,7 @@ with db.connect() as conn:
         db.setting(conn,'session_key',secrets.token_hex(32))
     SECRET=db.settings(conn)['session_key']
 
-app=FastAPI(title='PS5 Deal Watcher',docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='Deals Watcher',docs_url=None,redoc_url=None,openapi_url=None)
 app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')
 templates=Jinja2Templates(directory=ROOT/'templates')
 templates.env.filters['money']=service.money
@@ -222,7 +222,7 @@ def new_watch(request:Request):
     user=current_user(request)
     with db.connect() as conn:
         cfg=db.user_settings(conn,user['id']);token,chat=service.telegram_credentials(conn,user['id'])
-    watch=Watch(name='New watch',max_cents=1500,interval_minutes=int(cfg['default_interval']),timezone=cfg['timezone']).model_dump()
+    watch=Watch(kind='product',name='New watch',max_cents=5000,interval_minutes=int(cfg['default_interval']),timezone=cfg['timezone']).model_dump()
     watch['name']=''
     return render(request,'watch.html',watch=watch,watch_id=None,start_value='',end_value='',telegram_ready=bool(token and chat))
 
@@ -248,7 +248,7 @@ def timestamp(value,zone):
 
 def watch_from_form(data):
     zone=str(data.get('timezone','Europe/Paris'))
-    return Watch(qualification=str(data.get('qualification','name-price')),name=data['name'],aliases=[s.strip() for s in str(data.get('aliases','')).split(',') if s.strip()],excluded=[s.strip() for s in str(data.get('excluded','')).split(',') if s.strip()],edition=str(data.get('edition','')),language=str(data.get('language','')),max_cents=cents(str(data['budget'])),basis=data['basis'],condition=data['condition'],sources=data.getlist('sources'),delivery='delivery' in data,pickup='pickup' in data,centres=data.getlist('centres'),radius_km=int(data['radius_km']),interval_minutes=int(data['interval_minutes']),timezone=zone,start_at=timestamp(str(data.get('start_at','')),zone),end_at=timestamp(str(data.get('end_at','')),zone),checking_start=data['checking_start'],checking_end=data['checking_end'],ps4_upgrade='ps4_upgrade' in data,bundles='bundles' in data,notify_drops='notify_drops' in data,active='active' in data)
+    return Watch(kind=str(data.get('kind','ps5-game')),min_cents=cents(str(data.get('min_price') or '0')),qualification=str(data.get('qualification','name-price')),name=data['name'],aliases=[s.strip() for s in str(data.get('aliases','')).split(',') if s.strip()],excluded=[s.strip() for s in str(data.get('excluded','')).split(',') if s.strip()],edition=str(data.get('edition','')),language=str(data.get('language','')),max_cents=cents(str(data['budget'])),basis=data['basis'],condition=data['condition'],sources=data.getlist('sources'),delivery='delivery' in data,pickup='pickup' in data,centres=data.getlist('centres'),radius_km=int(data['radius_km']),interval_minutes=int(data['interval_minutes']),timezone=zone,start_at=timestamp(str(data.get('start_at','')),zone),end_at=timestamp(str(data.get('end_at','')),zone),checking_start=data['checking_start'],checking_end=data['checking_end'],ps4_upgrade='ps4_upgrade' in data,bundles='bundles' in data,notify_drops='notify_drops' in data,active='active' in data)
 
 @app.post('/watches/save')
 async def save_watch(request:Request):
@@ -300,7 +300,8 @@ async def check_now(request:Request):
 def deals(request:Request):
     user=current_user(request)
     state=request.query_params.get('state','all');source=request.query_params.get('source','all')
-    game=request.query_params.get('game','all');review=request.query_params.get('review','all')
+    # 'game' keeps older bookmarks working.
+    selected=request.query_params.get('watch') or request.query_params.get('game','all');review=request.query_params.get('review','all')
     sort=request.query_params.get('sort','newest')
     history=request.query_params.get('history','6m')
     if history not in ('6m','1y','2y','all'):history='6m'
@@ -335,11 +336,13 @@ def deals(request:Request):
         listing=json.loads(row['data'])
         if source!='all' and listing['source']!=source:continue
         watch_data=json.loads(row['watch'])
-        if game!='all' and str(row['watch_id'])!=game:continue
+        if selected!='all' and str(row['watch_id'])!=selected:continue
         uncertain=[]
-        if listing.get('platform')=='unknown':uncertain.append('platform')
+        is_game=watch_data.get('kind','ps5-game')=='ps5-game'
+        if not is_game:pass
+        elif listing.get('platform')=='unknown':uncertain.append('platform')
         elif listing.get('platform') in ('ps5','ps4-upgrade') and listing.get('provenance')!='manual entry':uncertain.append('platform reported by listing')
-        if listing.get('physical') is not True:uncertain.append('physical disc')
+        if is_game and listing.get('physical') is not True:uncertain.append('physical disc')
         if listing.get('delivery') is None:uncertain.append('delivery availability')
         if listing.get('delivery') is True and listing.get('shipping_cents') is None:uncertain.append('delivery cost')
         if listing.get('fees_cents') is None:uncertain.append('buyer fees')
@@ -367,9 +370,9 @@ def deals(request:Request):
                 chart.append({'x':round(x,1),'y':round(y,1),'at':point['at'],'price':point['price_cents']})
         needs_review=bool(uncertain) or row['state']=='candidate'
         if review=='yes' and not needs_review:continue
-        items.append({**dict(row),**listing,'watch_name':watch_data['name'],'watch_budget':watch_data['max_cents'],'watch_basis':watch_data['basis'],'watch_effective_basis':'item price only' if watch_data['qualification']=='name-price' else watch_data['basis'],'watch_qualification':watch_data['qualification'],'safe_image':safe_image,'uncertainties':list(dict.fromkeys(uncertain)),'needs_review':needs_review,'history_points':chart,'history_polyline':' '.join(f"{p['x']},{p['y']}" for p in chart),'history_low':low,'history_from':points[0]['at'] if points else None,'history_to':points[-1]['at'] if points else None})
+        items.append({**dict(row),**listing,'watch_name':watch_data['name'],'is_game':is_game,'watch_budget':watch_data['max_cents'],'watch_basis':watch_data['basis'],'watch_effective_basis':'item price only' if watch_data['qualification']=='name-price' else watch_data['basis'],'watch_qualification':watch_data['qualification'],'safe_image':safe_image,'uncertainties':list(dict.fromkeys(uncertain)),'needs_review':needs_review,'history_points':chart,'history_polyline':' '.join(f"{p['x']},{p['y']}" for p in chart),'history_low':low,'history_from':points[0]['at'] if points else None,'history_to':points[-1]['at'] if points else None})
     items.sort(key=lambda x:(x['total_cents'] is None,x['total_cents'] if x['total_cents'] is not None else x['item_cents']) if sort=='price' else -x['first_at'])
-    return render(request,'deals.html',items=items,state=state,source=source,sort=sort,game=game,review=review,history=history,watches=watches)
+    return render(request,'deals.html',items=items,state=state,source=source,sort=sort,selected=selected,review=review,history=history,watches=watches)
 
 @app.post('/deals/{watch_id}/{listing_id}/hide')
 async def hide(request:Request,watch_id:int,listing_id:int):
@@ -386,7 +389,7 @@ def source_page(request:Request):
             status=row['status']
             label=('Challenged' if status in ('challenge','blocked') else 'Format changed' if status=='format-change' else ('Healthy · no results' if latest['count']==0 else 'Healthy · results') if latest and status in ('verified working','experimental') else 'Experimental · not checked' if status=='experimental' else 'Not checked' if not latest else status.replace('-',' ').title())
             rows.append({**dict(row),'health_label':label,'health_kind':'bad' if status in ('challenge','blocked','format-change') else 'good' if status in ('verified working','experimental') else 'warning'})
-    return render(request,'sources.html',rows=rows,minimums=sources.MIN_INTERVAL,urls={'dealabs':'https://www.dealabs.com/groupe/jeux-playstation-5','leboncoin':'https://www.leboncoin.fr/c/jeux_video/console_brand%3Asony%2Bconsole_model%3Aps5','vinted':'https://www.vinted.fr/catalog/3026','easycash':sources.URLS['easycash']})
+    return render(request,'sources.html',rows=rows,minimums=sources.MIN_INTERVAL,urls={'dealabs':'https://www.dealabs.com/','leboncoin':'https://www.leboncoin.fr/','vinted':'https://www.vinted.fr/','easycash':sources.URLS['easycash']})
 
 @app.post('/sources/{source}/toggle')
 async def source_toggle(request:Request,source:str):
@@ -455,7 +458,7 @@ async def telegram_test(request:Request):
         config=db.user_settings(conn,user['id'])
         if time.time()-float(config.get('telegram_test_at',0))<60:return redirect('/settings','Wait one minute between test messages.')
         db.user_setting(conn,user['id'],'telegram_test_at',time.time());token,chat=service.telegram_credentials(conn,user['id'])
-    success,detail,_=service.send_telegram(token,chat,'PS5 Deal Watcher · TEST notification\nYour Telegram destination is connected. This is not a deal alert.')
+    success,detail,_=service.send_telegram(token,chat,'Deals Watcher · TEST notification\nYour Telegram destination is connected. This is not a deal alert.')
     return redirect('/settings',detail)
 
 @app.get('/import')

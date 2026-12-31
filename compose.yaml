@@ -1,3 +1,4 @@
+# Kept from before the rename: this name prefixes the data volumes. Changing it starts with an empty database.
 name: ps5-deal-watcher
 x-common: &common
   image: ps5-deal-watcher:0.1.0

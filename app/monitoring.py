@@ -114,7 +114,7 @@ def tick(now=None, health=None, sender=service.send_telegram):
         failure=incident['active'] and not incident['notified'] and (incident['key'] not in ('web','browser','worker') or now-incident['since']>=180)
         recovery=not incident['active'] and incident['notified']==1
         if not token or not chat or not (failure or recovery):continue
-        ok,_,retry=sender(token,chat,f"PS5 Deal Watcher monitoring\n{'ALERT' if failure else 'RECOVERED'}: {incident['title']}")
+        ok,_,retry=sender(token,chat,f"Deals Watcher monitoring\n{'ALERT' if failure else 'RECOVERED'}: {incident['title']}")
         with db.connect() as conn:
             conn.execute('UPDATE monitor_incidents SET notified=?,next_alert=? WHERE key=?',(int(failure) if ok else incident['notified'],now+max(60,retry) if not ok else 0,incident['key']))
     return data
