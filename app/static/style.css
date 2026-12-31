@@ -151,7 +151,6 @@ input::placeholder{color:var(--faint)}
 .tile{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:12px;font-weight:700;font-size:15px;letter-spacing:-.02em;color:#fff;background:#59607a}
 .tile.small{width:28px;height:28px;border-radius:8px;font-size:11px}
 .tile.leboncoin{background:#d9541e}.tile.vinted{background:#0a7580}.tile.dealabs{background:#3259c8}.tile.easycash{background:#a8264a}
-.tile img{display:block;width:100%;height:100%;object-fit:cover;border-radius:inherit}
 .tag,.badge,.count{display:inline-flex;align-items:center;border-radius:99px;font-size:13px;font-weight:600;white-space:nowrap}
 .tag{padding:1px 9px}.badge{padding:4px 10px}.count{padding:2px 9px;background:var(--chip);color:var(--muted)}
 .tag.new,.count.new{background:var(--grad);color:#fff}
@@ -188,8 +187,13 @@ input::placeholder{color:var(--faint)}
 .deals{display:grid;gap:8px;margin-top:14px}
 .deal,.panel,.watch,.step{position:relative;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);box-shadow:var(--shadow-1);transition:border-color .15s,translate .18s,box-shadow .18s}
 .deal.is-new{border-color:color-mix(in srgb,var(--accent) 38%,transparent);background:linear-gradient(90deg,rgba(124,140,255,.09),transparent 45%),var(--panel)}
-.deal-row{position:relative;display:grid;grid-template-columns:44px minmax(0,1fr) 210px 150px;gap:6px 18px;align-items:center;padding:14px 18px}
+.deal-row{position:relative;display:grid;grid-template-columns:88px minmax(0,1fr) 210px 150px;gap:6px 18px;align-items:center;padding:12px 18px 12px 12px}
 .deal-row>:nth-child(2){align-self:start;padding-bottom:26px}
+/* The site's letters sit under the photo, so a photo that is gone leaves them in its place. */
+.photo{position:relative;display:grid;width:88px;height:88px;overflow:hidden;border-radius:12px;background:var(--panel-2)}
+.photo .tile{width:100%;height:100%;border-radius:inherit;font-size:22px}
+.photo img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:scale .25s ease-out}
+@media(hover:hover){.deal:hover .photo img{scale:1.05}}
 .deal h3{display:flex;flex-wrap:wrap;align-items:center;gap:4px 9px;overflow-wrap:anywhere}
 .deal h3 a{color:var(--text)}
 .deal h3 a:hover{color:var(--link)}
@@ -204,12 +208,12 @@ input::placeholder{color:var(--faint)}
 .track .rail{fill:var(--line-strong)}.track .fill{fill:var(--accent)}.track .low{fill:var(--ok)}
 .track-note{display:flex;justify-content:space-between;color:var(--faint);font-size:13px}
 .deal-end{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
-.deal summary{position:relative;display:flex;align-items:center;gap:6px;width:fit-content;margin:-36px 0 14px 80px;color:var(--muted);font-size:13px;cursor:pointer;list-style:none}
+.deal summary{position:relative;display:flex;align-items:center;gap:6px;width:fit-content;margin:-34px 0 12px 118px;color:var(--muted);font-size:13px;cursor:pointer;list-style:none}
 .deal summary::-webkit-details-marker{display:none}
 .deal summary .icon{width:15px;height:15px;transition:rotate .18s}
 .deal details[open] summary .icon{rotate:180deg}
 .deal summary:hover{color:var(--text)}
-.more{position:relative;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:22px 34px;margin-top:4px;padding:18px 18px 18px 80px;border-top:1px solid var(--line)}
+.more{position:relative;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:22px 34px;margin-top:4px;padding:18px 18px 18px 118px;border-top:1px solid var(--line)}
 .more h4{margin:0 0 8px;font-size:14px;font-weight:600}
 .more p{color:var(--muted)}
 .chart{display:block;width:100%;height:120px;overflow:visible}
@@ -378,13 +382,13 @@ td form{margin:0}
 @media(max-width:1180px){
   .sidebar{width:214px;padding-inline:10px}
   main{margin-left:214px;padding-inline:26px}
-  .deal-row{grid-template-columns:44px minmax(0,1fr) 170px 140px;gap:6px 14px}
+  .deal-row{grid-template-columns:88px minmax(0,1fr) 170px 140px;gap:6px 18px}
   .feed-head{flex-wrap:wrap}
   .builder{grid-template-columns:1fr}
   .preview{position:relative;top:0}
 }
 @media(max-width:1000px){
-  .deal-row{grid-template-columns:44px minmax(0,1fr) 170px}
+  .deal-row{grid-template-columns:88px minmax(0,1fr) 170px}
   .deal-end{grid-column:2/-1;flex-direction:row;align-items:center;justify-content:space-between}
   .steps{gap:14px}.step{padding:18px}
 }
@@ -425,7 +429,7 @@ td form{margin:0}
   .filters select{width:100%;max-width:none}
   .filters noscript{grid-column:1/-1}
   input:not([type=checkbox],[type=radio],[type=hidden]),select,textarea{min-height:44px;font-size:16px}
-  .deal-row{grid-template-columns:44px minmax(0,1fr);padding:14px}
+  .deal-row{grid-template-columns:88px minmax(0,1fr);gap:6px 14px;padding:14px}
   .deal-price{grid-column:1/-1;margin-top:6px}
   .deal-end{grid-column:1/-1;flex-wrap:wrap}
   .deal-end .soft{flex:1 1 100%;min-height:44px;order:2}

@@ -245,3 +245,7 @@ if (hero) {
     card.querySelector('.back').ariaHidden = String(!flipped);
   });
 }
+
+// ---------- A photo that is gone leaves the site's letters in its place ----------
+document.addEventListener('error', event => { if (event.target.matches?.('.photo img')) event.target.remove(); }, true);
+document.querySelectorAll('.photo img').forEach(image => { if (image.complete && image.currentSrc && !image.naturalWidth) image.remove(); });

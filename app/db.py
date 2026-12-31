@@ -134,6 +134,10 @@ def acquire(conn, name, owner, now, duration=180):
 
 def put_listing(conn, listing, now, owner_id=None):
     listing = listing.model_copy(update={'observed_at': now})
+    if not listing.image:
+        # A page read before its photo loaded must not erase the photo found earlier.
+        known = conn.execute("SELECT json_extract(data,'$.image') FROM listings WHERE source=? AND external_id=?", (listing.source,listing.external_id)).fetchone()
+        if known and known[0]: listing = listing.model_copy(update={'image': known[0]})
     conn.execute('INSERT INTO listings(source,external_id,owner_id,data,first_at,last_at) VALUES(?,?,?,?,?,?) ON CONFLICT(source,external_id) DO UPDATE SET data=excluded.data,last_at=excluded.last_at', (listing.source,listing.external_id,owner_id,listing.model_dump_json(),now,now))
     row = conn.execute('SELECT id FROM listings WHERE source=? AND external_id=?',(listing.source,listing.external_id)).fetchone()
     put_observation(conn,row['id'],listing,now)

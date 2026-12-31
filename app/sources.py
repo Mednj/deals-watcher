@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from bs4 import BeautifulSoup
 import httpx
 
-from .models import Listing, HOSTS, cents
+from .models import Listing, HOSTS, cents, photo_url
 from scripts.leboncoin_limits import MAX_PAGES, client_budget, CHECK_BUDGET
 from .matching import normalize, phrase, HOT_FEED
 from .query_batches import QueryBatch, advance as advance_query_batch, select as select_query_batch
@@ -134,11 +134,15 @@ def parse_dealabs(body, provenance=PS5_FEED):
         if any(phrase(x,title) for x in ['adherent','membre','membership']):price_kind='membership'
         image=item.find('{http://search.yahoo.com/mrss/}thumbnail')
         try:
-            results.append(Listing(source='dealabs',external_id=url.rsplit('-',1)[-1],url=url,title=title,description=description[:15000],item_cents=price_cents,shipping_cents=shipping,fees_cents=fees,delivery=True if shipping is not None else None,platform=platform,physical=physical,price_kind=price_kind,condition='unknown',provenance=provenance,availability='unverified',image=image.get('url','') if image is not None else ''))
+            results.append(Listing(source='dealabs',external_id=url.rsplit('-',1)[-1],url=url,title=title,description=description[:15000],item_cents=price_cents,shipping_cents=shipping,fees_cents=fees,delivery=True if shipping is not None else None,platform=platform,physical=physical,price_kind=price_kind,condition='unknown',provenance=provenance,availability='unverified',image=photo_url('dealabs',image.get('url')) if image is not None else ''))
         except ValueError:continue
     if root.findall('./channel/item') and not results:
         raise FetchError('format-change','Dealabs RSS entries were present but none had a parseable price; no listings were ingested.')
     return results
+
+def card_photo(card):
+    image=card.find('img',src=True)
+    return photo_url('easycash',image['src']) if image else ''
 
 def parse_easycash(body):
     soup=BeautifulSoup(body,'html.parser')
@@ -160,7 +164,7 @@ def parse_easycash(body):
         title=anchor.get_text(' ',strip=True)
         if not title:continue
         try:
-            results.append(Listing(source='easycash',external_id=url.rsplit('-',1)[-1],url=url,title=title,item_cents=price,condition='used',platform='ps5',physical=None,description='Catalogue reference across multiple offers. Open the source to choose an actual offer, confirm disc, stock and total.',price_kind='from',delivery=None,provenance='public first catalogue page; aggregate reference price',availability='unverified'))
+            results.append(Listing(source='easycash',external_id=url.rsplit('-',1)[-1],url=url,title=title,item_cents=price,condition='used',platform='ps5',physical=None,description='Catalogue reference across multiple offers. Open the source to choose an actual offer, confirm disc, stock and total.',price_kind='from',delivery=None,image=card_photo(card),provenance='public first catalogue page; aggregate reference price',availability='unverified'))
         except ValueError:continue
     if not results:
         text=soup.get_text(' ',strip=True)
@@ -273,6 +277,13 @@ def vinted_response(client, url, stage='catalogue', **kwargs):
         return bytes(body)
 
 
+def vinted_photo(item):
+    """The 310 pixel thumbnail: sharp enough for a card and much lighter than the original."""
+    photo=item.get('photo')
+    if not isinstance(photo,dict):return ''
+    sizes={size.get('type'):size.get('url') for size in photo.get('thumbnails') or [] if isinstance(size,dict)}
+    return photo_url('vinted',sizes.get('thumb310x430') or photo.get('url'))
+
 def parse_vinted(body):
     try: payload=json.loads(body)
     except (ValueError,TypeError):raise _parse_failure(body,'Vinted catalogue JSON')
@@ -289,7 +300,7 @@ def parse_vinted(body):
             if platform=='unknown' and re.search(r'\bps4\b|\bxbox\b|\bpc\b|\bswitch\b',text):platform='other'
             # Catalogue titles alone do not establish a physical disc or delivery eligibility.
             unavailable=bool(item.get('is_closed') or item.get('is_reserved') or item.get('is_sold'))
-            results.append(Listing(source='vinted',external_id=str(item['id']),url=urljoin('https://www.vinted.fr/',str(item['url'])),title=title,item_cents=cents(str(price['amount'])),platform=platform,physical=None,delivery=None,availability='unavailable' if unavailable else 'unverified',provenance='experimental anonymous Vinted catalogue',description='Item price only. Condition, delivery, buyer protection and shipping must be confirmed on Vinted. Pickup location unknown.'))
+            results.append(Listing(source='vinted',external_id=str(item['id']),url=urljoin('https://www.vinted.fr/',str(item['url'])),title=title,item_cents=cents(str(price['amount'])),platform=platform,physical=None,delivery=None,availability='unavailable' if unavailable else 'unverified',provenance='experimental anonymous Vinted catalogue',image=vinted_photo(item),description='Item price only. Condition, delivery, buyer protection and shipping must be confirmed on Vinted. Pickup location unknown.'))
         except (ValueError,TypeError,KeyError,AttributeError):continue
     if payload['items'] and not results:
         # A structurally valid list filtered to no eligible prices is a legitimate
@@ -355,7 +366,7 @@ def parse_leboncoin(items):
             if not found:continue
             url=item['url'];platform='ps5' if re.search(r'\bps5\b|\bplaystation 5\b',normalize(title)) else 'unknown'
             unavailable=any(phrase(term,text) for term in ['achat en cours','vendu','annonce expirée'])
-            results.append(Listing(source='leboncoin',external_id=urlsplit(url).path.rsplit('/',1)[-1],url=url,title=title,description=text[:5000],item_cents=cents(found.group(1)),platform=platform,physical=None,delivery=True if phrase('livraison',text) else None,availability='unavailable' if unavailable else 'unverified',provenance='experimental headed browser search cards'))
+            results.append(Listing(source='leboncoin',external_id=urlsplit(url).path.rsplit('/',1)[-1],url=url,title=title,description=text[:5000],item_cents=cents(found.group(1)),platform=platform,physical=None,delivery=True if phrase('livraison',text) else None,availability='unavailable' if unavailable else 'unverified',provenance='experimental headed browser search cards',image=photo_url('leboncoin',item.get('image'))))
         except (KeyError,TypeError,ValueError,AttributeError):continue
     if items and not results:raise FetchError('format-change','Leboncoin cards were present but no advertised item prices parsed; no listings were ingested.')
     return results
