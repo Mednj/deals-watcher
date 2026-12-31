@@ -1,0 +1,6 @@
+{% macro icon(name) %}<svg class="icon" aria-hidden="true"><use href="#i-{{ name }}"/></svg>{% endmacro %}
+{% macro tile(source, size='') %}<span class="tile {{ source }} {{ size }}" title="{{ source|site }}" aria-hidden="true">{{ {'leboncoin':'lbc','vinted':'V','dealabs':'D','easycash':'EC'}.get(source,'?') }}</span>{% endmacro %}
+{% macro csrf_field(csrf) %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endmacro %}
+{% macro check(name, label, on, attrs='') %}<label class="switch" {{ attrs|safe }}><input type="checkbox" name="{{ name }}" {% if on %}checked{% endif %}><span class="switch-track"></span><span>{{ label }}</span></label>{% endmacro %}
+{% macro track(at, low) %}<svg class="track" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect class="rail" y="3" width="100" height="4" rx="1"/><rect class="fill" y="3" width="{{ at }}" height="4" rx="1"/>{% if low is not none and low < at %}<rect class="low" x="{{ low }}" width="1" height="10"/>{% endif %}</svg>{% endmacro %}
+{% macro bar(rate, kind='') %}<svg class="bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="rail" width="100" height="8"/><rect class="fill {{ kind }}" width="{{ rate }}" height="8"/></svg>{% endmacro %}

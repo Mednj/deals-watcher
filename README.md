@@ -1,5 +1,7 @@
 # Deals Watcher
 
+![The deals page: each deal shows its price against the budget](app/static/screens/desktop-dark.webp)
+
 Version 0.1.0 · personal local evaluation · English dashboard · France
 
 A self-hosted dashboard that watches French sites for anything you want to buy: a vacuum cleaner, a phone, a bike, a PS5 game. Each watch has its own price range, schedules, delivery and pickup rules, review candidates, source health, and Telegram alerts. Pickup areas default to Lyon/Villeurbanne and Mantes-la-Jolie/Magnanville/Mantes-la-Ville, with a configurable radius around each centre.
@@ -19,7 +21,7 @@ Or run `scripts/start-local.ps1`. Open **http://127.0.0.1:8765**. Both services 
 1. Create a watch: what you want, the most you would pay and, optionally, a minimum price that skips accessories.
 2. Open Sources to see actual support. Easy Cash covers PS5 games only; enable it if you want its experimental review candidates.
 3. Configure Telegram in Settings, save, and click Send Telegram test. Do not paste tokens into chats or source code.
-4. Use Deals for matches and Activity for runs and the persistent outbox.
+4. Deals is the home page: every match, with its price against your budget and its price history. My watches turns searches on and off; Activity lists checks and alerts.
 
 The default port binds only to this PC's loopback address. A fresh local database bootstraps **admin / admin@** and forces a password change at first login. For unattended remote provisioning, set a unique `BOOTSTRAP_ADMIN_PASSWORD`; on upgrade, an existing protected `APP_PASSWORD_HASH` is reused as the admin's temporary password. The admin can create and disable accounts. Watches, manual entries, deal/match history, alert events, schedule preferences and Telegram destinations are private to each account. Public source results and source-health status are shared by the service.
 
@@ -57,6 +59,12 @@ Optional `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` environment variables can s
 Alerts contain the source, title, item/shipping/fees/total, condition, location, reason, and original link. First qualification alerts once; further alerts require a strictly lower qualifying price if enabled. Events and attempts survive restarts. Failed sends retry with backoff. Quiet-hour events are queued and re-matched before delivery; observations older than 6 hours wait for a new check or manual update.
 
 **Telegram delivery has a narrow duplicate possibility:** if Telegram accepts a message and the worker crashes before recording success, recovering the uncertain send can deliver it again. Telegram `sendMessage` has no application idempotency key. Normal polling/restarts do not create a fresh event for the same price.
+
+## Interface
+
+The design follows [Job Watcher](https://github.com/Mednj/job-watcher): dark and light themes, a bottom bar on phones, and small movements that switch off with the system's “reduce motion” setting. Pages are rendered on the server and work without JavaScript. The Content-Security-Policy allows no inline style or script, so charts use SVG attributes; `tests/test_design.py` checks this. Visitors who are not signed in see a welcome page with example deals.
+
+Type: Instrument Sans (OFL). Icons: Lucide (ISC). Both licences are in `app/static`.
 
 ## Forgotten password
 

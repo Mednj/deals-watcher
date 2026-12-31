@@ -8,13 +8,12 @@ def csrf(response):return re.search(r'name="csrf" value="([^"]+)"',response.text
 
 def test_pages_empty_and_csrf():
     with TestClient(app) as client:
-        for url in ['/','/deals','/sources','/activity','/settings','/import','/watches/new','/health/ready']:
+        for url in ['/','/deals','/watches','/sources','/activity','/settings','/import','/watches/new','/health/ready']:
             response=client.get(url);assert response.status_code==200
         assert 'Create your first watch' in client.get('/').text
-        assert 'From your watch to your phone' in client.get('/').text
         watch=client.get('/watches/new').text
-        assert 'LIVE PREVIEW' in watch and 'data-telegram-ready="false"' in watch
-        assert 'Candidates do not enter the outbox' in client.get('/activity').text
+        assert 'What you will receive' in watch and 'data-telegram-ready="false"' in watch
+        assert 'are not alerted until their details are known' in client.get('/activity').text
         assert client.post('/check-now',data={'csrf':'bad'}).status_code==403
 
 def test_activity_visual_summary_distinguishes_empty_success_from_failure():
@@ -52,7 +51,7 @@ def test_initial_admin_forces_password_change_and_user_data_is_private(monkeypat
     with db.connect() as conn:
         admin=conn.execute("SELECT id FROM users WHERE username='admin'").fetchone()['id']
     with TestClient(app,follow_redirects=False) as admin_client:
-        assert admin_client.get('/').status_code==303
+        assert 'Name your price.' in admin_client.get('/').text and admin_client.get('/deals').status_code==303
         login=admin_client.get('/login')
         assert admin_client.post('/login',data={'csrf':csrf(login),'username':'admin','password':'admin@'}).headers['location']=='/account/password'
         password=admin_client.get('/account/password')

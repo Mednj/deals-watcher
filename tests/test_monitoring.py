@@ -67,7 +67,7 @@ def test_stuck_check_dashboard_auth_and_retention(monkeypatch):
         assert c.execute('SELECT count(*) FROM monitor_samples').fetchone()[0]==1
         assert c.execute("SELECT active FROM monitor_incidents WHERE key='stuck:vinted'").fetchone()[0]==1
     with TestClient(app) as client:
-        assert 'Source performance' in client.get('/monitoring').text
+        assert 'Sites, last 24 hours' in client.get('/monitoring').text
         monkeypatch.delenv('APP_AUTH_DISABLED_FOR_TESTS',raising=False)
         assert client.get('/monitoring',follow_redirects=False).status_code==303
 

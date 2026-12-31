@@ -17,7 +17,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import db, recovery, service, sources
+from . import db, feed, recovery, service, sources
 from .models import Watch, Listing, SOURCES, CENTRES, cents
 
 ROOT=Path(__file__).parent
@@ -36,6 +36,14 @@ def date(value):
     if value is None:return 'Not yet'
     return datetime.fromtimestamp(float(value),ZoneInfo('Europe/Paris')).strftime('%d %b · %H:%M')
 templates.env.filters['date']=date
+def ago(value):
+    if value is None:return 'never'
+    seconds=max(0,time.time()-float(value))
+    if seconds<60:return 'just now'
+    for size,unit in ((86400,'d'),(3600,'h'),(60,'m')):
+        if seconds>=size:return f'{int(seconds//size)}{unit} ago'
+templates.env.filters['ago']=ago
+templates.env.filters['site']=lambda value:feed.NAMES.get(value,value.title())
 
 def current_user(request):
     user_id=request.session.get('user_id')
@@ -56,8 +64,8 @@ async def require_account(request,call_next):
     if not public and not os.environ.get('APP_AUTH_DISABLED_FOR_TESTS'):
         user=current_user(request)
         if not user:
-            response=redirect('/login')
-            return response
+            # Visitors get the welcome page; every other page asks them to sign in.
+            return await call_next(request) if path=='/' else redirect('/login')
         if user['must_change_password'] and path not in ('/account/password','/logout'):
             return redirect('/account/password','Change the temporary admin password to continue.')
     return await call_next(request)
@@ -90,8 +98,9 @@ def render(request,template,**context):
     with db.connect() as conn:
         cfg=db.settings(conn)
         heartbeat=float(cfg.get('worker_heartbeat',0))
-    user=current_user(request)
-    base={'request':request,'csrf':request.session['csrf'],'page':request.url.path,'message':request.query_params.get('message',''),'worker_ok':time.time()-heartbeat<90,'sources_names':SOURCES,'centres':CENTRES,'user':user,'now':time.time()}
+        user=current_user(request)
+        watch_count=conn.execute('SELECT count(*) FROM watches WHERE owner_id=?',(user['id'],)).fetchone()[0] if user else 0
+    base={'request':request,'csrf':request.session['csrf'],'page':request.url.path,'message':request.query_params.get('message',''),'worker_ok':time.time()-heartbeat<90,'sources_names':SOURCES,'centres':CENTRES,'user':user,'now':time.time(),'watch_count':watch_count,'checking':cfg.get('manual_check_running')=='1' or cfg.get('manual_check_requested')=='1'}
     return templates.TemplateResponse(request=request,name=template,context={**base,**context})
 
 @app.get('/health/live')
@@ -227,23 +236,40 @@ async def user_reset_password(request:Request,target_id:int):
         conn.execute('UPDATE users SET password_hash=?,must_change_password=1,session_version=session_version+1 WHERE id=?',(db.hash_password(password),target_id))
     return redirect('/admin/users','Password reset. The user must change it at next login.')
 
+def deals_page(request):
+    user=current_user(request);now=time.time()
+    with db.connect() as conn:
+        result=feed.deals(conn,user['id'],request.query_params,now)
+        token,chat=service.telegram_credentials(conn,user['id'])
+        context=dict(headline=feed.headline(conn,user['id'],now),health=feed.source_health(conn),telegram_ready=bool(token and chat),
+            watches=[{'id':r['id'],'name':json.loads(r['data'])['name']} for r in conn.execute('SELECT id,data FROM watches WHERE owner_id=? ORDER BY id',(user['id'],))])
+    def link(**changes):
+        query={k:v for k,v in {**result['chosen'],**changes}.items() if v and v!='all' and (k,v) not in (('sort','newest'),('page',1))}
+        return '/'+('?'+urlencode(query) if query else '')
+    return render(request,'deals.html',**{**context,**result,'link':link,'page':'/'})
+
 @app.get('/')
 def home(request:Request):
+    return deals_page(request) if current_user(request) else account_page(request,'welcome.html')
+
+@app.get('/deals')
+def deals(request:Request):return deals_page(request)
+
+@app.get('/status')
+def status(request:Request):
+    """Asked by an open page every 30 seconds: is a check running, and what is new since it loaded?"""
     user=current_user(request)
+    try:since=float(request.query_params.get('since','0'))
+    except ValueError:since=time.time()
     with db.connect() as conn:
-        watches=[]
-        for row in conn.execute('SELECT * FROM watches WHERE owner_id=? ORDER BY id DESC',(user['id'],)):
-            watches.append({**dict(row),**json.loads(row['data'])})
-        source_rows=[]
-        for row in conn.execute('SELECT * FROM sources'):
-            latest=conn.execute('SELECT status,count FROM runs WHERE source=? AND ended_at IS NOT NULL ORDER BY id DESC LIMIT 1',(row['id'],)).fetchone()
-            status=row['status']
-            label=('Challenged' if status in ('challenge','blocked') else 'Format changed' if status=='format-change' else ('Healthy · no results' if latest['count']==0 else 'Healthy · results') if latest and status in ('verified working','experimental') else 'Experimental · not checked' if status=='experimental' else 'Not checked' if not latest else status.replace('-',' ').title())
-            source_rows.append({**dict(row),'health_label':label,'health_kind':'bad' if status in ('challenge','blocked','format-change') else 'good' if status in ('verified working','experimental') else 'warning'})
-        counts={r['state']:r['n'] for r in conn.execute('SELECT state,count(*) n FROM matches m JOIN watches w ON w.id=m.watch_id WHERE w.owner_id=? AND m.hidden=0 GROUP BY state',(user['id'],))}
-        pending=conn.execute("SELECT count(*) FROM events e JOIN watches w ON w.id=e.watch_id WHERE w.owner_id=? AND e.state IN ('pending','sending')",(user['id'],)).fetchone()[0]
-        token,chat=service.telegram_credentials(conn,user['id'])
-    return render(request,'home.html',watches=watches,source_rows=source_rows,counts=counts,pending=pending,telegram_ready=bool(token and chat))
+        cfg=db.settings(conn)
+        new=conn.execute("SELECT count(*) FROM matches m JOIN watches w ON w.id=m.watch_id JOIN listings l ON l.id=m.listing_id WHERE w.owner_id=? AND m.hidden=0 AND m.state='qualified' AND l.first_at>?",(user['id'],since)).fetchone()[0]
+    return {'checking':cfg.get('manual_check_running')=='1' or cfg.get('manual_check_requested')=='1','online':time.time()-float(cfg.get('worker_heartbeat',0))<90,'new':new}
+
+@app.get('/watches')
+def watches_page(request:Request):
+    with db.connect() as conn:watches=feed.watchlist(conn,current_user(request)['id'])
+    return render(request,'watches.html',watches=watches)
 
 def local_input(stamp,zone):
     return datetime.fromtimestamp(stamp,ZoneInfo(zone)).strftime('%Y-%m-%dT%H:%M') if stamp is not None else ''
@@ -296,7 +322,7 @@ async def save_watch(request:Request):
             conn.execute('INSERT INTO watches(owner_id,data,next_at,created_at) VALUES(?,?,?,?)',(user['id'],watch.model_dump_json(),now,now))
             watch_id=conn.execute('SELECT last_insert_rowid()').fetchone()[0]
         service.reevaluate_watch(conn,watch_id,now)
-    return redirect('/','Watch saved. Checks respect each source’s minimum interval.')
+    return redirect('/watches','Watch saved. The first results arrive with the next check.')
 
 @app.post('/watches/{watch_id}/{action}')
 async def watch_action(request:Request,watch_id:int,action:str):
@@ -314,7 +340,7 @@ async def watch_action(request:Request,watch_id:int,action:str):
             conn.execute('UPDATE watches SET data=?,next_at=? WHERE id=? AND owner_id=?',(watch.model_dump_json(),time.time(),watch_id,user['id']))
             if action=='pause':conn.execute("UPDATE events SET state='cancelled',last_error='Watch paused.' WHERE watch_id=? AND state='pending'",(watch_id,))
         else:raise HTTPException(404)
-    return redirect('/','Watch '+action+' completed.')
+    return redirect('/watches',{'delete':'Watch deleted.','duplicate':'Copy created. It is paused until you turn it on.','pause':'Watch paused.','resume':'Watch turned on.'}[action])
 
 @app.post('/check-now')
 async def check_now(request:Request):
@@ -322,104 +348,20 @@ async def check_now(request:Request):
     with db.connect() as conn:
         config=db.settings(conn)
         if config.get('manual_check_running')=='1' or config.get('manual_check_requested')=='1':
-            return redirect('/activity','An immediate check is already running or queued.')
+            return redirect('/','A check is already running.')
         db.setting(conn,'last_manual_check',now)
         db.setting(conn,'manual_check_requested',1)
-    return redirect('/activity','Immediate check requested across all selected sources. Checking hours and source cooldowns are bypassed for this pass.')
-
-@app.get('/deals')
-def deals(request:Request):
-    user=current_user(request)
-    state=request.query_params.get('state','all');source=request.query_params.get('source','all')
-    # 'game' keeps older bookmarks working.
-    selected=request.query_params.get('watch') or request.query_params.get('game','all');review=request.query_params.get('review','all')
-    sort=request.query_params.get('sort','newest')
-    history=request.query_params.get('history','6m')
-    if history not in ('6m','1y','2y','all'):history='6m'
-    history_seconds={'6m':180*86400,'1y':365*86400,'2y':730*86400,'all':None}[history]
-    now=time.time()
-    with db.connect() as conn:user_retention=int(db.user_settings(conn,user['id']).get('retention_days','730'))
-    retention_after=now-user_retention*86400
-    history_after=max(retention_after,now-history_seconds) if history_seconds is not None else retention_after
-    with db.connect() as conn:
-        watches=[{'id':r['id'],'data':r['data'],'name':json.loads(r['data'])['name']} for r in conn.execute('SELECT id,data FROM watches WHERE owner_id=? ORDER BY id',(user['id'],))]
-        allowed_states=('qualified','candidate') if state=='all' else (state,) if state in ('qualified','candidate','excluded','over-budget') else ('qualified','candidate')
-        placeholders=','.join('?' for _ in allowed_states)
-        rows=conn.execute(f'SELECT m.*,l.data,l.last_at,l.first_at,w.data watch,w.id watch_id FROM matches m JOIN listings l ON l.id=m.listing_id JOIN watches w ON w.id=m.watch_id WHERE w.owner_id=? AND (l.owner_id IS NULL OR l.owner_id=?) AND m.hidden=0 AND m.state IN ({placeholders})',(user['id'],user['id'],*allowed_states)).fetchall()
-    items=[]
-    history_by_listing={}
-    all_history_by_listing={}
-    listing_ids=sorted({row['listing_id'] for row in rows})
-    if listing_ids:
-        with db.connect() as conn:
-            marks=','.join('?' for _ in listing_ids)
-            history_rows=conn.execute(f'SELECT listing_id,at,item_cents FROM observations WHERE listing_id IN ({marks}) ORDER BY listing_id,at',listing_ids).fetchall()
-        for observation in history_rows:
-            all_history_by_listing.setdefault(observation['listing_id'],[]).append(observation)
-            if history_after is not None and observation['at']<history_after:continue
-            points=history_by_listing.setdefault(observation['listing_id'],[])
-            if points and points[-1]['price_cents']==observation['item_cents']:
-                points[-1]['at']=observation['at']
-            else:
-                points.append({'at':observation['at'],'price_cents':observation['item_cents']})
-    for row in rows:
-        if state!='all' and row['state']!=state:continue
-        listing=json.loads(row['data'])
-        if source!='all' and listing['source']!=source:continue
-        watch_data=json.loads(row['watch'])
-        if selected!='all' and str(row['watch_id'])!=selected:continue
-        uncertain=[]
-        is_game=watch_data.get('kind','ps5-game')=='ps5-game'
-        if not is_game:pass
-        elif listing.get('platform')=='unknown':uncertain.append('platform')
-        elif listing.get('platform') in ('ps5','ps4-upgrade') and listing.get('provenance')!='manual entry':uncertain.append('platform reported by listing')
-        if is_game and listing.get('physical') is not True:uncertain.append('physical disc')
-        if listing.get('delivery') is None:uncertain.append('delivery availability')
-        if listing.get('delivery') is True and listing.get('shipping_cents') is None:uncertain.append('delivery cost')
-        if listing.get('fees_cents') is None:uncertain.append('buyer fees')
-        if listing.get('provenance')!='manual entry':uncertain.append('delivery, pickup and prices are source-reported')
-        if listing.get('availability')!='confirmed':uncertain.append('availability is source-reported, not independently confirmed')
-        image=urlsplit(listing.get('image',''))
-        safe_image=listing.get('image','') if image.scheme=='https' and image.hostname=='static-pepper.dealabs.com' and not image.username and not image.password else ''
-        points=history_by_listing.get(row['listing_id'],[])
-        all_points=all_history_by_listing.get(row['listing_id'],[])
-        low=min((p['price_cents'] for p in points),default=None)
-        if len(points)>100:
-            stride=max(1,len(points)//100)
-            reduced=points[::stride]+[points[-1],min(points,key=lambda p:p['price_cents']),max(points,key=lambda p:p['price_cents'])]
-            points=sorted({p['at']:p for p in reduced}.values(),key=lambda p:p['at'])
-        prices=[p['price_cents'] for p in points]
-        chart=[]
-        if points:
-            x0=50;x1=610;y0=18;y1=150
-            lo=min(prices);hi=max(prices);span=max(1,hi-lo)
-            start=history_after if history_after is not None else points[0]['at']
-            end=max(start+1,now)
-            for point in points:
-                x=x0+(point['at']-start)/(end-start)*(x1-x0)
-                y=y1-(point['price_cents']-lo)/span*(y1-y0) if hi>lo else (y0+y1)/2
-                chart.append({'x':round(x,1),'y':round(y,1),'at':point['at'],'price':point['price_cents']})
-        needs_review=bool(uncertain) or row['state']=='candidate'
-        if review=='yes' and not needs_review:continue
-        items.append({**dict(row),**listing,'watch_name':watch_data['name'],'is_game':is_game,'watch_budget':watch_data['max_cents'],'watch_basis':watch_data['basis'],'watch_effective_basis':'item price only' if watch_data['qualification']=='name-price' else watch_data['basis'],'watch_qualification':watch_data['qualification'],'safe_image':safe_image,'uncertainties':list(dict.fromkeys(uncertain)),'needs_review':needs_review,'history_points':chart,'history_polyline':' '.join(f"{p['x']},{p['y']}" for p in chart),'history_low':low,'history_from':points[0]['at'] if points else None,'history_to':points[-1]['at'] if points else None})
-    items.sort(key=lambda x:(x['total_cents'] is None,x['total_cents'] if x['total_cents'] is not None else x['item_cents']) if sort=='price' else -x['first_at'])
-    return render(request,'deals.html',items=items,state=state,source=source,sort=sort,selected=selected,review=review,history=history,watches=watches)
+    return redirect('/','Checking all your sites now. This can take a few minutes.')
 
 @app.post('/deals/{watch_id}/{listing_id}/hide')
 async def hide(request:Request,watch_id:int,listing_id:int):
     await form(request);user=current_user(request)
     with db.connect() as conn:conn.execute('UPDATE matches SET hidden=1 WHERE watch_id=? AND listing_id=? AND EXISTS (SELECT 1 FROM watches WHERE id=? AND owner_id=?)',(watch_id,listing_id,watch_id,user['id']))
-    return redirect('/deals','Deal hidden.')
+    return redirect('/','Deal hidden.')
 
 @app.get('/sources')
 def source_page(request:Request):
-    with db.connect() as conn:
-        rows=[]
-        for row in conn.execute('SELECT * FROM sources'):
-            latest=conn.execute('SELECT status,count FROM runs WHERE source=? AND ended_at IS NOT NULL ORDER BY id DESC LIMIT 1',(row['id'],)).fetchone()
-            status=row['status']
-            label=('Challenged' if status in ('challenge','blocked') else 'Format changed' if status=='format-change' else ('Healthy · no results' if latest['count']==0 else 'Healthy · results') if latest and status in ('verified working','experimental') else 'Experimental · not checked' if status=='experimental' else 'Not checked' if not latest else status.replace('-',' ').title())
-            rows.append({**dict(row),'health_label':label,'health_kind':'bad' if status in ('challenge','blocked','format-change') else 'good' if status in ('verified working','experimental') else 'warning'})
+    with db.connect() as conn:rows=feed.source_health(conn)
     return render(request,'sources.html',rows=rows,minimums=sources.MIN_INTERVAL,urls={'dealabs':'https://www.dealabs.com/','leboncoin':'https://www.leboncoin.fr/','vinted':'https://www.vinted.fr/','easycash':sources.URLS['easycash']})
 
 @app.post('/sources/{source}/toggle')
@@ -428,7 +370,7 @@ async def source_toggle(request:Request,source:str):
     await form(request)
     if source not in sources.URLS:return redirect('/sources','This source only supports native alerts/manual entry.')
     with db.connect() as conn:conn.execute('UPDATE sources SET enabled=1-enabled WHERE id=?',(source,))
-    return redirect('/sources','Source setting updated.')
+    return redirect('/sources','Site setting saved.')
 
 @app.get('/activity')
 def activity(request:Request):
@@ -483,7 +425,7 @@ async def settings_save(request:Request):
         if chat:db.user_setting(conn,user['id'],'telegram_chat',chat)
         if 'clear_telegram' in data:
             conn.execute("DELETE FROM user_settings WHERE user_id=? AND key IN ('telegram_token','telegram_chat')",(user['id'],))
-    return redirect('/settings','Settings saved. Secrets are never shown in the dashboard.')
+    return redirect('/settings','Settings saved.')
 
 @app.post('/settings/test')
 async def telegram_test(request:Request):
@@ -514,7 +456,7 @@ async def import_listing(request:Request):
     with db.connect() as conn:
         listing_id=db.put_listing(conn,listing,now,user['id'])
         for row in conn.execute('SELECT * FROM watches WHERE owner_id=?',(user['id'],)).fetchall():service.evaluate(conn,row['id'],Watch.model_validate_json(row['data']),listing_id,listing,now)
-    return redirect('/deals','Listing saved and matched. Manual entries are not automatic source monitoring.')
+    return redirect('/','Listing saved and compared with your watches.')
 
 @app.get('/monitoring')
 def monitoring_page(request:Request):

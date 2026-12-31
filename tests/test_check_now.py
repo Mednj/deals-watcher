@@ -53,4 +53,4 @@ def test_check_now_queues_immediate_pass_and_coalesces_clicks():
         assert response.status_code==200
         with db.connect() as c:assert db.settings(c)['manual_check_requested']=='1'
         response=client.post('/check-now',data={'csrf':csrf})
-        assert 'already running or queued' in response.text
+        assert 'A check is already running' in response.text

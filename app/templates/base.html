@@ -1,4 +1,23 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{% block title %}Deals Watcher{% endblock %}</title><link rel="stylesheet" href="/static/style.css?v=20261231-deals"><script src="/static/app.js?v=20261231-deals" defer></script></head>
-<body><aside class="sidebar"><a class="brand" href="/"><span class="brand-mark">DW</span><span>Deals Watcher<small>ANYTHING, FOR LESS</small></span></a><nav aria-label="Main navigation">{% for href,label,icon in [('/','Watchlist','◎'),('/deals','Deals','◇'),('/sources','Sources','◈'),('/activity','Activity','↗'),('/monitoring','Monitoring','M'),('/settings','Settings','⚙')] %}{% if href!='/monitoring' or (user and user.role=='admin') %}<a href="{{ href }}" class="{% if page==href %}selected{% endif %}"><span>{{ icon }}</span>{{ label }}</a>{% endif %}{% endfor %}{% if user and user.role=='admin' %}<a href="/admin/users" class="{% if page=='/admin/users' %}selected{% endif %}"><span>♙</span>Users</a>{% endif %}</nav><div class="sidebar-bottom">{% if user %}<span>{{ user.username }}</span><small>{{ user.role|title }} account</small><a class="text-button" href="/account/password">Change password</a><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="text-button">Sign out</button></form>{% endif %}<span class="status-dot {% if not worker_ok %}offline{% endif %}"></span>{{ 'Worker online' if worker_ok else 'Worker not responding' }}<small>Local · Europe/Paris</small></div></aside>
-<main><div class="topline"><span>PERSONAL DEAL RADAR</span><span class="pill">Any product · France</span></div>{% if message %}<div class="notice" role="status">{{ message }}</div>{% endif %}{% block content %}{% endblock %}<footer>Prices in EUR. Unknown costs stay unknown. Always confirm the final offer on the source.</footer></main></body></html>
+{% from '_ui.html' import icon, csrf_field %}<!doctype html>
+<html lang="en"><head><title>{% block title %}Deals Watcher{% endblock %}</title>{% include '_head.html' %}</head>
+<body>{% include '_icons.html' %}
+{% macro item(href, name, text, short='', count=None) %}<a class="nav-item {% if page==href %}active{% endif %}" href="{{ href }}" {% if page==href %}aria-current="page"{% endif %}>{% if page==href %}<span class="nav-pill"></span>{% endif %}{{ icon(name) }}<span class="nav-text">{{ text }}</span>{% if short %}<span class="nav-short" aria-hidden="true">{{ short }}</span>{% endif %}{% if count is not none %}<b>{{ count }}</b>{% endif %}</a>{% endmacro %}
+<aside class="sidebar"><a class="brand" href="/" aria-label="Deals Watcher home"><img src="/static/icon.svg" alt="" width="34" height="34"><span>deals<span>watcher</span></span></a>
+<nav aria-label="Main navigation">
+{{ item('/','deals','Deals','Deals') }}
+{{ item('/watches','watches','My watches','Watches',watch_count) }}
+{{ item('/sources','sites','Sites','Sites') }}
+{{ item('/settings','settings','Settings','Settings') }}
+<button class="nav-item nav-more-toggle" type="button" data-menu aria-expanded="false" aria-controls="nav-more">{{ icon('more') }}<span>More</span></button>
+<div class="nav-more" id="nav-more"><p class="nav-label">More</p>
+{{ item('/activity','activity','Activity') }}
+{{ item('/import','add','Add a listing') }}
+{% if user and user.role=='admin' %}<p class="nav-label">Admin</p>
+{{ item('/admin/users','users','Accounts') }}
+{{ item('/monitoring','monitoring','Monitoring') }}{% endif %}</div></nav></aside>
+<main><header class="topbar"><span class="state {% if not worker_ok %}is-off{% endif %}"><span class="dot {% if not worker_ok %}warning{% endif %}"></span><span>{{ 'Watcher online' if worker_ok else 'Watcher not responding' }}</span></span>
+<div class="account"><button class="account-button" type="button" data-menu aria-expanded="false" aria-controls="account-menu"><span>{{ user.username if user }}</span><span class="sr-only">Account menu</span>{{ icon('down') }}</button>
+<div class="menu" id="account-menu" hidden><button type="button" data-theme-toggle>{{ icon('theme') }}<span>Light mode</span></button><a href="/account/password">{{ icon('key') }}Password</a><form method="post" action="/logout">{{ csrf_field(csrf) }}<button>{{ icon('out') }}Sign out</button></form></div></div></header>
+{% block content %}{% endblock %}
+<footer class="foot">Prices come from each site and can change. Check the listing before you pay.</footer></main>
+{% if message %}<div class="toast" role="status">{{ message }}</div>{% endif %}</body></html>
