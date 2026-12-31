@@ -247,6 +247,7 @@ input::placeholder{color:var(--faint)}
 .watch p:not(.price){color:var(--muted)}
 .site-head{display:flex;align-items:center;gap:12px}
 .site-head form{margin-left:auto}
+.panel>.actions+.hint{margin-top:9px}
 
 /* ---------- Panels, tables ---------- */
 .panel{padding:20px 22px;margin-bottom:12px}

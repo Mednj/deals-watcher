@@ -17,7 +17,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import db, feed, recovery, service, sources
+from . import api, db, feed, recovery, service, sources
 from .models import Watch, Listing, SOURCES, CENTRES, cents
 
 ROOT=Path(__file__).parent
@@ -29,6 +29,7 @@ with db.connect() as conn:
     SECRET=db.settings(conn)['session_key']
 
 app=FastAPI(title='Deals Watcher',docs_url=None,redoc_url=None,openapi_url=None)
+app.include_router(api.router)
 app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')
 templates=Jinja2Templates(directory=ROOT/'templates')
 templates.env.filters['money']=service.money
@@ -60,7 +61,8 @@ def current_user(request):
 @app.middleware('http')
 async def require_account(request,call_next):
     path=request.url.path
-    public=path.startswith('/static/') or path.startswith('/health/') or path in ('/login','/forgot-password','/reset-password')
+    # The API checks its own key.
+    public=path.startswith('/static/') or path.startswith('/health/') or path in ('/login','/forgot-password','/reset-password','/api/deals')
     if not public and not os.environ.get('APP_AUTH_DISABLED_FOR_TESTS'):
         user=current_user(request)
         if not user:
@@ -393,14 +395,16 @@ def activity(request:Request):
     return render(request,'activity.html',runs=runs,events=events,check_stats=check_stats,delivery_stats=delivery_stats)
 
 @app.get('/settings')
-def settings_page(request:Request):
+def settings_page(request:Request):return show_settings(request)
+
+def show_settings(request,agent_key=''):
     user=current_user(request)
     with db.connect() as conn:
         cfg=db.user_settings(conn,user['id']);token,chat=service.telegram_credentials(conn,user['id'])
         configured=db.user_settings(conn,user['id']);recovery_email=recovery.email_for(conn,user)
     safe={k:v for k,v in cfg.items() if k in ('timezone','default_interval','quiet_start','quiet_end','retention_days')}
     env_fallback=user['role']=='admin' and not configured.get('telegram_token') and not configured.get('telegram_chat') and bool(os.environ.get('TELEGRAM_BOT_TOKEN') and os.environ.get('TELEGRAM_CHAT_ID'))
-    return render(request,'settings.html',config=safe,telegram_ready=bool(token and chat),env_telegram=env_fallback,recovery_email=recovery_email,smtp_ready=recovery.smtp_ready())
+    return render(request,'settings.html',config=safe,telegram_ready=bool(token and chat),env_telegram=env_fallback,recovery_email=recovery_email,smtp_ready=recovery.smtp_ready(),agent_connected=api.KEY in configured,agent_key=agent_key,app_url=recovery.public_url() or str(request.base_url).rstrip('/'),page='/settings')
 
 @app.post('/settings')
 async def settings_save(request:Request):
@@ -426,6 +430,15 @@ async def settings_save(request:Request):
         if 'clear_telegram' in data:
             conn.execute("DELETE FROM user_settings WHERE user_id=? AND key IN ('telegram_token','telegram_chat')",(user['id'],))
     return redirect('/settings','Settings saved.')
+
+@app.post('/settings/agent-key')
+async def agent_key(request:Request):
+    data=await form(request);user=current_user(request)
+    if 'remove' in data:
+        with db.connect() as conn:conn.execute('DELETE FROM user_settings WHERE user_id=? AND key=?',(user['id'],api.KEY))
+        return redirect('/settings','The AI agent is disconnected.')
+    # Shown in this answer only: afterwards the app keeps nothing but its hash.
+    return show_settings(request,api.new_key(user['id']))
 
 @app.post('/settings/test')
 async def telegram_test(request:Request):
