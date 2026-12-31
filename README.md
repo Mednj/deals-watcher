@@ -58,6 +58,12 @@ Alerts contain the source, title, item/shipping/fees/total, condition, location,
 
 **Telegram delivery has a narrow duplicate possibility:** if Telegram accepts a message and the worker crashes before recording success, recovering the uncertain send can deliver it again. Telegram `sendMessage` has no application idempotency key. Normal polling/restarts do not create a fresh event for the same price.
 
+## Forgotten password
+
+“Forgot password?” on the sign-in page sends a one-time link that works for 30 minutes. It goes to the account's recovery email (Settings) and to its Telegram chat when connected. Using it signs out every device. The page gives the same answer whether or not the account exists, and an account gets at most 5 links an hour.
+
+It needs `PUBLIC_URL` (the HTTPS address of the app). Email also needs `SMTP_USERNAME` and `SMTP_PASSWORD`; the server defaults to Gmail, which requires an [app password](https://myaccount.google.com/apppasswords). With the GitHub deployment these two are Actions secrets: add them, then run the “CI and deploy” workflow once by hand. Until an address is saved in Settings, the admin's emails go to `ADMIN_EMAIL`, or `SMTP_USERNAME` if that is empty.
+
 ## Server manager handoff
 
 The folder/ZIP contains the complete source, Dockerfile, Compose definition, dependency lock, tests and scripts. It excludes local credentials and database contents.
