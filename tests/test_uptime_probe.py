@@ -14,7 +14,7 @@ def test_probe_checks_health_payloads_and_login_page():
         '/health/live':{'status':'ok'},
         '/health/ready':{'database':'ok'},
         '/health/worker':{'worker':'ok'},
-        '/login':'<html><title>Sign in · PS5 Deal Watcher</title></html>'.encode(),
+        '/login':'<html><title>Sign in · Deals Watcher</title></html>'.encode(),
     }
     def open_url(request,timeout):
         assert timeout==10

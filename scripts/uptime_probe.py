@@ -19,7 +19,7 @@ def probe(base_url,timeout=10,opener=None):
     checks=[(path,expected) for path,expected in JSON_CHECKS.items()]
     checks.append(('/login',None))
     for path,expected in checks:
-        request=Request(base_url+path,headers={'User-Agent':'PS5-Deal-Watcher-Uptime/1.0'})
+        request=Request(base_url+path,headers={'User-Agent':'Deals-Watcher-Uptime/1.0'})
         started=time.monotonic()
         with opener(request,timeout=timeout) as response:
             status=getattr(response,'status',None)
@@ -32,7 +32,7 @@ def probe(base_url,timeout=10,opener=None):
             if data.get(expected[0])!=expected[1]:raise RuntimeError(f'{path} did not report {expected[0]}={expected[1]}.')
         else:
             html=unescape(body.decode('utf-8',errors='replace'))
-            if not re.search(r'<title>\s*sign in\s*[·|]\s*ps5 deal watcher\s*</title>',html,re.I):
+            if not re.search(r'<title>\s*sign in\s*[·|]\s*deals watcher\s*</title>',html,re.I):
                 raise RuntimeError('/login did not return the expected sign-in page.')
         results.append({'path':path,'status':200,'milliseconds':round((time.monotonic()-started)*1000)})
     return results

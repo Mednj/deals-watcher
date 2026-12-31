@@ -28,7 +28,12 @@ document.querySelectorAll('[data-watch-form]').forEach(form => {
     const budget = Number.parseFloat(rawBudget);
     const mode = field('qualification')?.value || 'name-price';
     const basis = field('basis')?.selectedOptions[0]?.textContent.trim() || 'all-in';
-    const sources = [...form.querySelectorAll('[name="sources"]:checked')].map(input => input.value);
+    const game = field('kind')?.value === 'ps5-game';
+    form.querySelectorAll('[data-game-only]').forEach(element => { element.hidden = !game; });
+    form.querySelectorAll('[data-product-only]').forEach(element => { element.hidden = game; });
+    const sources = [...form.querySelectorAll('[name="sources"]:checked')].map(input => input.value).filter(value => game || value !== 'easycash');
+    const minimum = Number.parseFloat((field('min_price')?.value || '').trim().replace(',', '.'));
+    const range = minimum > 0 ? `between ${money(minimum)} and ${money(budget)}` : `at or below ${money(budget)}`;
     const delivery = Boolean(field('delivery')?.checked);
     const pickup = Boolean(field('pickup')?.checked);
     const active = Boolean(field('active')?.checked);
@@ -36,8 +41,8 @@ document.querySelectorAll('[data-watch-form]').forEach(form => {
     const status = form.querySelector('[data-preview-status]');
 
     text('[data-preview-title]', name || 'Your alert plan');
-    if (!Number.isFinite(budget) || budget < 0 || !sources.length) {
-      text('[data-preview-summary]', !sources.length ? 'Select at least one source to monitor this game.' : 'Add a game and a valid budget to see what causes an alert.');
+    if (!name || !Number.isFinite(budget) || budget < 0 || !sources.length) {
+      text('[data-preview-summary]', !sources.length ? 'Select at least one source to check.' : 'Add a product and a valid budget to see what causes an alert.');
       if (status) { status.textContent = 'Needs setup'; status.className = 'status-chip warning'; }
       return;
     }
@@ -45,7 +50,7 @@ document.querySelectorAll('[data-watch-form]').forEach(form => {
     const where = [delivery && 'delivery', pickup && 'pickup'].filter(Boolean).join(' + ') || 'no route selected';
     const timing = Number.parseInt(field('interval_minutes')?.value || '5', 10);
     const rule = mode === 'name-price'
-      ? `Telegram alert when a listing matches “${name}” and its advertised item price is at or below ${money(budget)}. Shipping, platform, and disc details can still need your review.`
+      ? `Telegram alert when a listing matches “${name}” and its advertised item price is ${range}. ${game ? 'Shipping, platform, and disc' : 'Condition and shipping'} details can still need your review.`
       : `Telegram alert only when “${name}” meets your detailed filters and ${basis.toLowerCase()} budget of ${money(budget)}. Offers missing required details stay as review candidates and are not queued.`;
     const prerequisites = `${sources.map(value => value[0].toUpperCase() + value.slice(1)).join(', ')} · ${where} · every ${Number.isFinite(timing) ? timing : 5} min (source minimums may be longer)`;
     const deliveryNote = !active ? ' This watch will be paused when saved.' : !telegram ? ' Connect Telegram in Settings before expecting phone alerts.' : '';
@@ -55,6 +60,14 @@ document.querySelectorAll('[data-watch-form]').forEach(form => {
       status.className = `status-chip ${active && telegram ? 'good' : 'warning'}`;
     }
   };
+  form.querySelector('[data-add-exclusions]')?.addEventListener('click', () => {
+    const input = field('excluded');
+    const words = input.value.split(',').map(word => word.trim()).filter(Boolean);
+    ['batterie pour', 'chargeur pour', 'coque', 'housse', 'étui', 'boîte vide', 'pour pièces', 'HS'].forEach(word => {
+      if (!words.some(existing => existing.toLowerCase() === word.toLowerCase())) words.push(word);
+    });
+    input.value = words.join(', ');
+  });
   form.addEventListener('input', refresh);
   form.addEventListener('change', refresh);
   refresh();

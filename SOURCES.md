@@ -4,6 +4,8 @@ Last verified: **2026-10-01**, Windows PC in France and local Docker Linux/amd64
 
 ## Dealabs — verified working (public RSS)
 
+- Two feeds: product watches read the [hot-deals RSS](https://www.dealabs.com/rss/hot.xml), PS5 game watches read the PS5 RSS below. Only the feeds that active watches need are fetched. The hot feed has the same XML fields and starts each title with its votes, which are removed. If it refuses access, it is paused and the PS5 feed continues.
+
 - Method: HTTP GET of [PS5 RSS](https://www.dealabs.com/rss/groupe/jeux-playstation-5), XML item fields, Pepper merchant-price extension, original Dealabs links. Local genuine feed returned HTTP 200 and 29 priced entries in the initial snapshot.
 - [robots.txt](https://www.dealabs.com/robots.txt) fetched HTTP 200: general readers may access the feed; search/private API routes are restricted. The app checks robots before each bounded fetch. No search or merchant clickout endpoint is used.
 - The [public PS5 group](https://www.dealabs.com/groupe/jeux-playstation-5) returned HTTP 200 during feasibility inspection. The production adapter uses RSS only.
@@ -16,7 +18,7 @@ Last verified: **2026-10-01**, Windows PC in France and local Docker Linux/amd64
 ## Leboncoin — experimental headed Docker browser
 
 - Dedicated internal browser service runs headed Chromium with Xvfb. This container blocks Chromium's namespace sandbox, so Chromium uses `--no-sandbox` inside a hardened container: non-root UID, read-only root filesystem, no added capabilities, no-new-privileges, private browser-profile volume, and no public application-data mount. The VNC port is loopback-only. No source credentials, proxy rotation, stealth patches or CAPTCHA solving. Startup readiness now launches Chromium against `about:blank` before reporting healthy; it makes no Leboncoin request.
-- Active game/alias searches append PS5, use advertised-item budgets, and fetch up to five pages each for cheapest and newest ordering (up to 35 cards per page), stopping on empty or repeated pages and deduplicating by listing ID. Maximum 4 distinct searches per check; 5-minute source minimum. This is bounded search coverage, not a full-site crawl. Large checks can take several minutes; a page without readable results skips only that search: the others are still checked, and the source page names the skipped one. Results that contain no video game count as no match. Prior listings are always preserved.
+- Each active name/alias is searched as written, in all categories. PS5 game watches append PS5 and read the video games category only. Searches use the optional minimum price and advertised-item budgets, and fetch up to five pages each for cheapest and newest ordering (up to 35 cards per page), stopping on empty or repeated pages and deduplicating by listing ID. Maximum 4 distinct searches per check; 5-minute source minimum. This is bounded search coverage, not a full-site crawl. Large checks can take several minutes; a page without readable results skips only that search: the others are still checked, and the source page names the skipped one. For PS5 game watches, results that contain no video game count as no match. Prior listings are always preserved.
 - Parses displayed card title, advertised item price and URL. Fees/disc remain unknown; source-reported purchase-in-progress listings are unavailable. Name + price mode can still match exchanges, empty cases or related games; inspect alerts.
 - HTTP 403 stops the check, 429 backs off; unrecognized pages are reported rather than counted as empty results. After an ordinary failure the next check comes within an hour at most; a refusal by the site (HTTP 401/403 or a challenge) still pauses it for a day. No exhaustive coverage or ongoing availability guarantee.
 - Anonymous Docker headed access was proven in short live tests, but extended reliability and access from the server remain unproven. Previously inspected marketplace terms restrict external collection; technical success does not establish platform permission.
@@ -25,13 +27,13 @@ Last verified: **2026-10-01**, Windows PC in France and local Docker Linux/amd64
 ## Vinted — experimental anonymous catalogue
 
 - Method: anonymous session on vinted.fr, followed by fixed api.vinted.fr/svc-catalogue/items requests. Independently implemented after inspecting VintedScanner; no third-party scanner code or dependencies included.
-- Searches: active configured game titles and explicit aliases with PS5 appended; cheapest and newest ordering, EUR item-price budget, first 24 results in each ordering, deduplicated, maximum 8 distinct queries per check. Search is fuzzy; local matching remains authoritative. No exhaustive coverage claim.
+- Searches: active names and explicit aliases as written, with PS5 appended for PS5 game watches only; cheapest and newest ordering, EUR item-price budget, first 24 results in each ordering, deduplicated, maximum 8 distinct queries per check. Search is fuzzy; local matching remains authoritative. No exhaustive coverage claim.
 - No login, personal cookies, proxy rotation, challenge solving or access-denial bypass. Anonymous cookies exist only during each bounded check. HTTP 403 stops access; 429 respects Retry-After. Minimum 5 minutes with scheduler backoff.
 - Catalogue does not confirm physical disc, shipping, delivery, pickup or checkout fees. These remain unknown. Name + price mode permits alerts at advertised item prices; detailed mode retains review candidates. Advertised total_item_price is not assumed to be a delivered total.
 - Independent, undocumented integration. Vinted does not endorse it; endpoints can change. The previously inspected terms restrict external collection; this experimental implementation does not establish platform permission.
 - Disabled by default in fresh deployments; enabled locally for evaluation at the user's request. Source controls allow disabling it.
 
-## Easy Cash — experimental catalogue candidates
+## Easy Cash — experimental catalogue candidates (PS5 games only)
 
 - Method: HTTP GET of the [supplied PS5 catalogue](https://bons-plans.easycash.fr/jeux-video/sony/ps5); 200, 30 priced product cards in the initial real snapshot. Each card uses its own `.infos-price-number`, not the category's aggregate offer or the first price on the page.
 - [robots.txt](https://bons-plans.easycash.fr/robots.txt) returned 200. Supplied public category path is allowed for general readers; `/api/`, `/catalog/`, search, buybox and several query routes are restricted and not used.

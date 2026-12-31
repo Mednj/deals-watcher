@@ -1,1 +1,1 @@
-"""PS5 Deal Watcher."""
+"""Deals Watcher."""

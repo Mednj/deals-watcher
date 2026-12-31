@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ps5-deal-watcher-${{ github.ref }}
+  group: deals-watcher-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -41,6 +41,7 @@ jobs:
     name: Deploy to home server
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: test
+    # Label of the runner installed on the server, from before the rename.
     runs-on: [self-hosted, Linux, X64, ps5-deal-watcher]
     # A cold Docker cache makes the server reinstall the browser image's packages.
     timeout-minutes: 60

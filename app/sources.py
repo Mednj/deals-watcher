@@ -15,15 +15,17 @@ import httpx
 
 from .models import Listing, HOSTS, cents
 from scripts.leboncoin_limits import MAX_PAGES, client_budget, CHECK_BUDGET
-from .matching import normalize, phrase
+from .matching import normalize, phrase, HOT_FEED
 from .query_batches import QueryBatch, advance as advance_query_batch, select as select_query_batch
 from scripts.browser_diagnostics import classify_page
 
-AGENT = 'PS5DealWatcher/0.1 (personal public-feed reader)'
+AGENT = 'DealsWatcher/0.1 (personal public-feed reader)'
 URLS = {'dealabs':'https://www.dealabs.com/rss/groupe/jeux-playstation-5',
         'easycash':'https://bons-plans.easycash.fr/jeux-video/sony/ps5',
         'vinted':'https://www.vinted.fr/',
         'leboncoin':'https://www.leboncoin.fr/'}
+DEALABS_HOT = 'https://www.dealabs.com/rss/hot.xml'
+PS5_FEED = 'public PS5 RSS feed'
 MIN_INTERVAL = {'dealabs':300, 'easycash':14400, 'leboncoin':300, 'vinted':300}
 CHECK_TIMEOUT = {'leboncoin': CHECK_BUDGET}
 
@@ -105,16 +107,17 @@ def euro_near(text, patterns):
             except ValueError:pass
     return None
 
-def parse_dealabs(body):
+def parse_dealabs(body, provenance=PS5_FEED):
     try: root=ET.fromstring(body)
     except ET.ParseError as exc: raise _parse_failure(body,'Dealabs RSS XML') from exc
     if root.tag!='rss' or root.find('channel') is None:
         raise _parse_failure(body,'Dealabs RSS channel')
     results=[]
     for item in root.findall('./channel/item')[:100]:
-        title=plain(item.findtext('title',''))
+        # The hot feed starts each title with its votes: "341° - Title".
+        title=re.sub(r'^-?\d+\s*°\s*-\s*','',plain(item.findtext('title','')))
         description=plain(item.findtext('description',''))
-        url=item.findtext('link','')
+        url=urlsplit(item.findtext('link','').strip())._replace(query='',fragment='').geturl()
         merchant=item.find('{http://www.pepper.com/rss}merchant')
         price=merchant.get('price','') if merchant is not None else ''
         if not price:continue
@@ -131,7 +134,7 @@ def parse_dealabs(body):
         if any(phrase(x,title) for x in ['adherent','membre','membership']):price_kind='membership'
         image=item.find('{http://search.yahoo.com/mrss/}thumbnail')
         try:
-            results.append(Listing(source='dealabs',external_id=url.rsplit('-',1)[-1],url=url,title=title,description=description[:15000],item_cents=price_cents,shipping_cents=shipping,fees_cents=fees,delivery=True if shipping is not None else None,platform=platform,physical=physical,price_kind=price_kind,condition='unknown',provenance='public PS5 RSS feed',availability='unverified',image=image.get('url','') if image is not None else ''))
+            results.append(Listing(source='dealabs',external_id=url.rsplit('-',1)[-1],url=url,title=title,description=description[:15000],item_cents=price_cents,shipping_cents=shipping,fees_cents=fees,delivery=True if shipping is not None else None,platform=platform,physical=physical,price_kind=price_kind,condition='unknown',provenance=provenance,availability='unverified',image=image.get('url','') if image is not None else ''))
         except ValueError:continue
     if root.findall('./channel/item') and not results:
         raise FetchError('format-change','Dealabs RSS entries were present but none had a parseable price; no listings were ingested.')
@@ -166,22 +169,81 @@ def parse_easycash(body):
         raise FetchError('format-change','Easy Cash catalogue had no recognized priced cards or explicit empty-results message; no listings were ingested.')
     return results
 
+def active_watches(source):
+    from . import db
+    from .models import Watch
+    from .matching import eligible
+    with db.connect() as conn:
+        watches=[Watch.model_validate_json(row['data']) for row in conn.execute('SELECT data FROM watches ORDER BY id')]
+    return [watch for watch in watches if source in watch.sources and eligible(watch,time.time())]
+
+def merge_queries(queries):
+    """One search per text, wide enough for every watch: (text, highest budget, lowest minimum, games only)."""
+    merged={}
+    for name,budget,minimum,games_only in ((*q,0,True)[:4] if len(q)==2 else q for q in queries):
+        old=merged.get(name)
+        merged[name]=(name,max(old[1],budget),min(old[2],minimum),old[3] and games_only) if old else (name,budget,minimum,games_only)
+    return list(merged.values())
+
+def watch_queries(source):
+    """PS5 games are searched with the platform; any other product exactly as written."""
+    queries=[]
+    for watch in active_watches(source):
+        game=watch.kind=='ps5-game'
+        for name in [watch.name,*watch.aliases]:
+            queries.append((name+' PS5' if game else name,watch.max_cents,watch.min_cents,game))
+    return merge_queries(queries)
+
+def fetch_allowed(source, url, stage):
+    parts=urlsplit(url)
+    robots=fetch_bytes(source,f'https://{parts.netloc}/robots.txt',100000,stage='robots').decode('utf-8','replace')
+    policy=RobotFileParser();policy.parse(robots.splitlines())
+    if not policy.can_fetch(AGENT,url):
+        raise FetchError('blocked','robots.txt disallows this path. No page fetched.')
+    return fetch_bytes(source,url,stage=stage)
+
+def dealabs_feeds():
+    """Feeds the active watches need: PS5 games for game watches, hot deals for everything else."""
+    kinds={watch.kind for watch in active_watches('dealabs')} or {'product','ps5-game'}
+    feeds=[]
+    if 'ps5-game' in kinds:feeds.append((URLS['dealabs'],PS5_FEED))
+    if 'product' in kinds:feeds.append((DEALABS_HOT,HOT_FEED))
+    return feeds
+
+def check_dealabs():
+    from . import db
+    listings={};counts=[];failures=[]
+    with db.connect() as conn:paused=float(db.settings(conn).get('dealabs_hot_paused_until',0))
+    feeds=dealabs_feeds()
+    for url,provenance in feeds:
+        name='PS5 games' if provenance==PS5_FEED else 'hot deals'
+        if len(feeds)>1 and provenance==HOT_FEED and time.time()<paused:
+            failures.append((name,FetchError('error','paused after a refusal')));continue
+        try:entries=parse_dealabs(fetch_allowed('dealabs',url,'feed'),provenance)
+        except FetchError as exc:
+            # One refused feed must not cost the other its check, and must not be asked again every 5 minutes.
+            if counts and exc.status in ('blocked','challenge','rate-limited'):
+                with db.connect() as conn:db.setting(conn,'dealabs_hot_paused_until',time.time()+(max(exc.retry_after,3600) if exc.status=='rate-limited' else 86400))
+            if not counts:raise
+            failures.append((name,exc));continue
+        counts.append(f'{name}: {len(entries)}')
+        for entry in entries:listings.setdefault(entry.external_id,entry)
+    detail=f"{len(listings)} recent feed entries ({'; '.join(counts)})."
+    if failures:detail+=' Not read this time: '+'; '.join(f'{name} ({exc.message})' for name,exc in failures)
+    if not listings:detail+=' Valid response contained no results.'
+    return Outcome('verified working',detail,list(listings.values()))
+
 def check(source):
     if source=='leboncoin':return check_leboncoin()
     if source=='vinted':return check_vinted()
     if source not in URLS:
         return Outcome('blocked','Direct monitoring restricted. Use native saved searches and manual entry.',[])
     try:
-        url=URLS[source]; parts=urlsplit(url)
-        robots=fetch_bytes(source,f'https://{parts.netloc}/robots.txt',100000,stage='robots').decode('utf-8','replace')
-        policy=RobotFileParser();policy.parse(robots.splitlines())
-        if not policy.can_fetch(AGENT,url):
-            return Outcome('blocked','robots.txt disallows this path. No page fetched.',[])
-        body=fetch_bytes(source,url,stage='feed' if source=='dealabs' else 'catalogue')
-        listings=parse_dealabs(body) if source=='dealabs' else parse_easycash(body)
-        detail=f'{len(listings)} recent feed entries.' if source=='dealabs' else f'{len(listings)} first-page catalogue references; review only.'
+        if source=='dealabs':return check_dealabs()
+        listings=parse_easycash(fetch_allowed(source,URLS[source],'catalogue'))
+        detail=f'{len(listings)} first-page catalogue references; review only.'
         if not listings:detail+=' Valid response contained no results.'
-        return Outcome('verified working' if source=='dealabs' else 'experimental',detail,listings)
+        return Outcome('experimental',detail,listings)
     except FetchError as exc:return Outcome(exc.status,exc.message,[],exc.retry_after)
     except httpx.HTTPError:return Outcome('error','Network timeout or connection error. Existing listings preserved.',[])
     except Exception:return Outcome('error','Unexpected adapter/parser failure. Existing listings preserved.',[])
@@ -227,7 +289,7 @@ def parse_vinted(body):
             if platform=='unknown' and re.search(r'\bps4\b|\bxbox\b|\bpc\b|\bswitch\b',text):platform='other'
             # Catalogue titles alone do not establish a physical disc or delivery eligibility.
             unavailable=bool(item.get('is_closed') or item.get('is_reserved') or item.get('is_sold'))
-            results.append(Listing(source='vinted',external_id=str(item['id']),url=urljoin('https://www.vinted.fr/',str(item['url'])),title=title,item_cents=cents(str(price['amount'])),platform=platform,physical=None,delivery=None,availability='unavailable' if unavailable else 'unverified',provenance='experimental anonymous Vinted catalogue',description='Item price only. Disc, edition, delivery, buyer protection and shipping must be confirmed on Vinted. Pickup location unknown.'))
+            results.append(Listing(source='vinted',external_id=str(item['id']),url=urljoin('https://www.vinted.fr/',str(item['url'])),title=title,item_cents=cents(str(price['amount'])),platform=platform,physical=None,delivery=None,availability='unavailable' if unavailable else 'unverified',provenance='experimental anonymous Vinted catalogue',description='Item price only. Condition, delivery, buyer protection and shipping must be confirmed on Vinted. Pickup location unknown.'))
         except (ValueError,TypeError,KeyError,AttributeError):continue
     if payload['items'] and not results:
         # A structurally valid list filtered to no eligible prices is a legitimate
@@ -251,23 +313,8 @@ def parse_vinted(body):
 def check_vinted(queries=None):
     try:
         from_watches=queries is None
-        if queries is None:
-            from . import db
-            from .models import Watch
-            from .matching import eligible
-            grouped={}
-            with db.connect() as conn:
-                for row in conn.execute('SELECT data FROM watches ORDER BY id'):
-                    watch=Watch.model_validate_json(row['data'])
-                    if 'vinted' not in watch.sources or not eligible(watch,time.time()):continue
-                    for name in [watch.name,*watch.aliases]:
-                        query=name+' PS5'
-                        grouped[query]=max(grouped.get(query,0),watch.max_cents)
-            queries=list(grouped.items())
+        queries=watch_queries('vinted') if from_watches else merge_queries(queries)
         if not queries:return Outcome('experimental','No active Vinted watches to search.',[])
-        grouped={}
-        for name,budget in queries:grouped[name]=max(grouped.get(name,0),budget)
-        queries=list(grouped.items())
         if from_watches:
             from . import db
             with db.connect() as conn:batch=select_query_batch(conn,'vinted',queries,8)
@@ -281,15 +328,16 @@ def check_vinted(queries=None):
             headers={'Accept':'application/json','Platform':'web','x-next-app':'marketplace-web','Origin':'https://www.vinted.fr','Referer':'https://www.vinted.fr/','Locale':'fr-FR'}
             anon=client.cookies.get('anon_id')
             if anon:headers['X-Anon-Id']=anon
-            for name,budget in queries:
+            for name,budget,minimum,_ in queries:
                 for order in ('price_low_to_high','newest_first'):
                     params={'page':1,'per_page':24,'search_text':name,'order':order,'price_to':format(Decimal(budget)/100,'.2f'),'currency':'EUR'}
+                    if minimum:params['price_from']=format(Decimal(minimum)/100,'.2f')
                     body=vinted_response(client,'https://api.vinted.fr/svc-catalogue/items',stage='catalogue',params=params,headers=headers)
                     for listing in parse_vinted(body):
-                        if listing.item_cents<=budget:results[listing.external_id]=listing
+                        if minimum<=listing.item_cents<=budget:results[listing.external_id]=listing
         if from_watches:
             with db.connect() as conn:advance_query_batch(conn,'vinted',batch)
-        detail=f'{len(results)} catalogue listings from {len(queries)} searches ({batch.describe()}; cheapest + newest, deduplicated). Item prices only; disc, delivery and fees need review.'
+        detail=f'{len(results)} catalogue listings from {len(queries)} searches ({batch.describe()}; cheapest + newest, deduplicated). Item prices only; delivery and fees need review.'
         if not results:detail+=' Responses parsed successfully; no catalogue results matched these searches.'
         return Outcome('experimental',detail,list(results.values()))
     except FetchError as exc:return Outcome(exc.status,exc.message,[],exc.retry_after)
@@ -316,21 +364,7 @@ def parse_leboncoin(items):
 def check_leboncoin(queries=None):
     try:
         from_watches=queries is None
-        if queries is None:
-            from . import db
-            from .models import Watch
-            from .matching import eligible
-            grouped={}
-            with db.connect() as conn:
-                for row in conn.execute('SELECT data FROM watches ORDER BY id'):
-                    watch=Watch.model_validate_json(row['data'])
-                    if 'leboncoin' not in watch.sources or not eligible(watch,time.time()):continue
-                    for name in [watch.name,*watch.aliases]:
-                        query=name+' PS5';grouped[query]=max(grouped.get(query,0),watch.max_cents)
-            queries=list(grouped.items())
-        grouped={}
-        for name,budget in queries:grouped[name]=max(grouped.get(name,0),budget)
-        queries=list(grouped.items())
+        queries=watch_queries('leboncoin') if from_watches else merge_queries(queries)
         if not queries:return Outcome('experimental','No active Leboncoin watches to search.',[])
         if from_watches:
             from . import db
@@ -340,7 +374,7 @@ def check_leboncoin(queries=None):
             batch=QueryBatch(queries,len(queries),1,1,0)
         queries=batch.queries
         with httpx.Client(timeout=client_budget(len(queries)),trust_env=False) as client:
-            response=client.post(os.environ.get('LEBONCOIN_BROWSER_URL','http://browser:8770')+'/search',json={'queries':[{'name':name,'budget':budget} for name,budget in queries],'pages':MAX_PAGES})
+            response=client.post(os.environ.get('LEBONCOIN_BROWSER_URL','http://browser:8770')+'/search',json={'queries':[{'name':name,'budget':budget,'minimum':minimum,'games_only':games_only} for name,budget,minimum,games_only in queries],'pages':MAX_PAGES})
             if response.status_code!=200:return Outcome('error','Internal browser service unavailable or rejected input.',[])
             payload=response.json()
         status=payload.get('status')
@@ -355,7 +389,7 @@ def check_leboncoin(queries=None):
                 # Do not let one unreadable group keep the next group waiting.
                 with db.connect() as conn:advance_query_batch(conn,'leboncoin',batch)
             return Outcome(status,detail,[],int(payload.get('retry_after',300)))
-        budget=max(b for _,b in queries)
+        budget=max(query[1] for query in queries)
         raw_items=payload.get('items')
         listings={l.external_id:l for l in parse_leboncoin(raw_items) if l.item_cents<=budget}
         if from_watches:
@@ -367,6 +401,6 @@ def check_leboncoin(queries=None):
         skipped=[s.get('message') or s.get('query','search') for s in payload.get('searches',[]) if s.get('status','complete')!='complete']
         if skipped:detail+=f" Skipped this time, the others were checked: {' '.join(skipped)}"
         if not listings:detail+=' Valid search pages contained no matching cards.'
-        return Outcome('experimental',detail+' Item prices; game-name matching applies.',list(listings.values()))
+        return Outcome('experimental',detail+' Item prices; name matching applies.',list(listings.values()))
     except FetchError as exc:return Outcome(exc.status,exc.message,[],exc.retry_after)
     except Exception:return Outcome('error','Leboncoin browser connection or parser failed. Existing listings preserved.',[])

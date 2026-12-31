@@ -1,6 +1,6 @@
 # Suggested next improvements
 
-These improvements do not change the current game-name/price qualification rules. Items marked implemented are now part of the app.
+These improvements do not change the current name/price qualification rules. Items marked implemented are now part of the app.
 
 1. **Verify shortlisted offers before notification.** Fetch only promising listing detail pages, with bounded requests and caching. Check availability, actual sale price, platform, edition and delivery costs. Keep unknown costs explicit. This reduces stale catalogue offers and misleading “from” prices, but adds latency and source traffic.
 2. **Add optional exclusions to name/price mode.** Let each watch exclude “empty box”, exchange, account, DLC and unwanted editions, independently of strict mode. Preserve current defaults. Show the exact reason for exclusions; avoid silently changing what qualifies.
