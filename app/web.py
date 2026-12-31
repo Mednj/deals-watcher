@@ -10,14 +10,14 @@ import time
 from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import BackgroundTasks, FastAPI, Request, HTTPException
 from fastapi.responses import RedirectResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import db, service, sources
+from . import db, recovery, service, sources
 from .models import Watch, Listing, SOURCES, CENTRES, cents
 
 ROOT=Path(__file__).parent
@@ -52,7 +52,7 @@ def current_user(request):
 @app.middleware('http')
 async def require_account(request,call_next):
     path=request.url.path
-    public=path.startswith('/static/') or path.startswith('/health/') or path=='/login'
+    public=path.startswith('/static/') or path.startswith('/health/') or path in ('/login','/forgot-password','/reset-password')
     if not public and not os.environ.get('APP_AUTH_DISABLED_FOR_TESTS'):
         user=current_user(request)
         if not user:
@@ -112,7 +112,7 @@ def worker_health():
 def login_page(request:Request):
     if current_user(request):return redirect('/account/password' if current_user(request)['must_change_password'] else '/')
     request.session.setdefault('csrf',secrets.token_hex(24))
-    return templates.TemplateResponse(request=request,name='login.html',context={'request':request,'csrf':request.session['csrf'],'message':request.query_params.get('message','')})
+    return templates.TemplateResponse(request=request,name='login.html',context={'request':request,'csrf':request.session['csrf'],'message':request.query_params.get('message',''),'recovery':recovery.enabled()})
 
 @app.post('/login')
 async def login(request:Request):
@@ -132,6 +132,36 @@ async def login(request:Request):
     request.session.clear();request.session['user_id']=user['id'];request.session['session_version']=user['session_version'];request.session['csrf']=secrets.token_hex(24)
     return redirect('/account/password' if user['must_change_password'] else '/')
 
+def account_page(request,name):
+    request.session.setdefault('csrf',secrets.token_hex(24))
+    return templates.TemplateResponse(request=request,name=name,context={'request':request,'csrf':request.session['csrf'],'message':request.query_params.get('message','')})
+
+@app.get('/forgot-password')
+def forgot_page(request:Request):
+    return account_page(request,'forgot.html') if recovery.enabled() else redirect('/login','Password recovery is not configured on this server.')
+
+@app.post('/forgot-password')
+async def forgot(request:Request,background:BackgroundTasks):
+    data=await form(request)
+    background.add_task(recovery.request_link,str(data.get('identifier',''))[:254])
+    # The same answer for every name: it must not reveal which accounts exist.
+    return account_message('/login','If this account can be recovered, a link is on its way. It works for 30 minutes.',background)
+
+def account_message(path,message,background):
+    response=redirect(path,message);response.background=background
+    return response
+
+@app.get('/reset-password')
+def reset_page(request:Request):return account_page(request,'reset.html')
+
+@app.post('/reset-password')
+async def reset_password(request:Request):
+    data=await form(request);password=str(data.get('password',''))
+    if len(password)<12 or password!=str(data.get('confirm','')):return redirect('/reset-password','Passwords must match and have at least 12 characters. Open the link again.')
+    if not recovery.reset(str(data.get('token','')),password):return redirect('/reset-password','This link has expired or was already used.')
+    request.session.clear()
+    return redirect('/login','Password changed. Sign in with your new password.')
+
 @app.post('/logout')
 async def logout(request:Request):
     await form(request);request.session.clear();return redirect('/login')
@@ -148,6 +178,7 @@ async def password_change(request:Request):
     if len(password)<12 or password!=confirm:return redirect('/account/password','Use a matching password with at least 12 characters.')
     with db.connect() as conn:
         conn.execute('UPDATE users SET password_hash=?,must_change_password=0,session_version=session_version+1 WHERE id=?',(db.hash_password(password),user['id']))
+        recovery.forget_links(conn,user['id'])
         version=conn.execute('SELECT session_version FROM users WHERE id=?',(user['id'],)).fetchone()[0]
     request.session.clear();request.session['user_id']=user['id'];request.session['session_version']=version;request.session['csrf']=secrets.token_hex(24)
     return redirect('/','Password updated.')
@@ -424,10 +455,10 @@ def settings_page(request:Request):
     user=current_user(request)
     with db.connect() as conn:
         cfg=db.user_settings(conn,user['id']);token,chat=service.telegram_credentials(conn,user['id'])
-        configured=db.user_settings(conn,user['id'])
+        configured=db.user_settings(conn,user['id']);recovery_email=recovery.email_for(conn,user)
     safe={k:v for k,v in cfg.items() if k in ('timezone','default_interval','quiet_start','quiet_end','retention_days')}
     env_fallback=user['role']=='admin' and not configured.get('telegram_token') and not configured.get('telegram_chat') and bool(os.environ.get('TELEGRAM_BOT_TOKEN') and os.environ.get('TELEGRAM_CHAT_ID'))
-    return render(request,'settings.html',config=safe,telegram_ready=bool(token and chat),env_telegram=env_fallback)
+    return render(request,'settings.html',config=safe,telegram_ready=bool(token and chat),env_telegram=env_fallback,recovery_email=recovery_email,smtp_ready=recovery.smtp_ready())
 
 @app.post('/settings')
 async def settings_save(request:Request):
@@ -442,9 +473,12 @@ async def settings_save(request:Request):
             if value:datetime.strptime(value,'%H:%M')
         token=str(data.get('telegram_token','')).strip();chat=str(data.get('telegram_chat','')).strip()
         if token and (':' not in token or any(c.isspace() for c in token)):raise ValueError()
-    except Exception:return redirect('/settings','Check timezone, intervals, quiet hours and Telegram details.')
+        email=str(data.get('recovery_email','')).strip()
+        if email and not recovery.valid_email(email):raise ValueError()
+    except Exception:return redirect('/settings','Check timezone, intervals, quiet hours, recovery email and Telegram details.')
     with db.connect() as conn:
         for key,value in [('timezone',zone),('default_interval',interval),('retention_days',retention),('quiet_start',start),('quiet_end',end)]:db.user_setting(conn,user['id'],key,value)
+        if 'recovery_email' in data:db.user_setting(conn,user['id'],'recovery_email',email)
         if token:db.user_setting(conn,user['id'],'telegram_token',token)
         if chat:db.user_setting(conn,user['id'],'telegram_chat',chat)
         if 'clear_telegram' in data:
