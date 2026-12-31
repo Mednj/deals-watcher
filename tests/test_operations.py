@@ -9,14 +9,14 @@ from app.web import app
 def test_single_password_auth(monkeypatch):
     monkeypatch.delenv('APP_AUTH_DISABLED_FOR_TESTS',raising=False)
     with TestClient(app,follow_redirects=False) as client:
-        assert client.get('/',follow_redirects=False).headers['location']=='/login'
+        assert client.get('/watches',follow_redirects=False).headers['location']=='/login'
         page=client.get('/login')
         token=re.search(r'name="csrf" value="([^"]+)"',page.text).group(1)
         assert client.post('/login',data={'csrf':token,'username':'admin','password':'admin@'}).headers['location']=='/account/password'
         page=client.get('/account/password')
         token=re.search(r'name="csrf" value="([^"]+)"',page.text).group(1)
         client.post('/account/password',data={'csrf':token,'password':'this-is-a-secure-test-pass','confirm':'this-is-a-secure-test-pass'})
-        assert 'Your watchlist' in client.get('/').text
+        assert 'Your deals' in client.get('/').text
         assert client.post('/check-now',data={'csrf':token}).status_code==403 # password update requires fresh CSRF
 
 def test_manual_listing_flow_and_alert_outbox():
@@ -26,9 +26,9 @@ def test_manual_listing_flow_and_alert_outbox():
         assert client.post('/watches/save',data=watch_form).status_code==200
         listing_form=dict(csrf=token,source='dealabs',url='https://www.dealabs.com/bons-plans/demons-souls-123',title="Demon's Souls PS5 disc",item_price='12',shipping='3',fees='1',delivery='on',condition='used',platform='ps5',physical='yes',price_kind='exact')
         response=client.post('/import',data=listing_form)
-        assert response.status_code==200 and 'Needs review' in response.text
-        assert 'Matched watch:' in response.text and 'Calculated match price' in response.text
-        assert 'Price history' in response.text and 'Lowest observed' in response.text
+        assert response.status_code==200 and 'Good deal' in response.text
+        assert 'Demon&#39;s Souls</span>' in response.text and '<b>€16.00</b>' in response.text
+        assert 'Price seen here' in response.text and 'Lowest €12.00' in response.text
         with db.connect() as conn:
             assert conn.execute('SELECT price_cents FROM events').fetchone()[0]==1600
         assert client.post('/import',data=listing_form).status_code==200
@@ -41,7 +41,7 @@ def test_manual_listing_can_mark_availability_as_checked():
         client.post('/watches/save',data=watch_form)
         listing_form=dict(csrf=token,source='dealabs',url='https://www.dealabs.com/bons-plans/elden-ring-456',title='Elden Ring PS5 disc',item_price='10',shipping='0',fees='0',delivery='on',condition='used',platform='ps5',physical='yes',price_kind='exact',availability='confirmed')
         response=client.post('/import',data=listing_form)
-        assert 'User checked available' in response.text
+        assert 'You checked it is available' in response.text
         assert 'Elden Ring PS5 disc' in response.text
         assert 'Elden Ring PS5 disc' not in client.get('/deals?review=yes').text
 

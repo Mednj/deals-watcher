@@ -1,0 +1,4 @@
+{% from '_ui.html' import icon, csrf_field %}<!doctype html>
+<html lang="en"><head><title>{% block title %}{% endblock %} · Deals Watcher</title>{% include '_head.html' %}</head>
+<body class="auth">{% include '_icons.html' %}<header class="top"><a class="brand" href="/" aria-label="Deals Watcher home"><img src="/static/icon.svg" alt="" width="34" height="34"><span>deals<span>watcher</span></span></a><div><button class="icon-button" type="button" data-theme-toggle aria-label="Change theme">{{ icon('theme') }}</button></div></header>
+<main><section class="panel">{% block content %}{% endblock %}</section></main></body></html>
