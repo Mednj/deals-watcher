@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import threading
 import time
-from .leboncoin_pagination import search_url, PageTracker
+from .leboncoin_pagination import search_url, listing_selector, PageTracker
 from .leboncoin_limits import MAX_PAGES, browser_budget
 
 from fastapi import FastAPI
@@ -48,6 +48,9 @@ def status():
 class Query(BaseModel):
     name: str = Field(min_length=2, max_length=180)
     budget: int = Field(ge=1, le=10000000)
+    minimum: int = Field(default=0, ge=0, le=10000000)
+    # PS5 watches read the video games category only; other products can be anywhere.
+    games_only: bool = True
 
 
 class Searches(BaseModel):
@@ -155,7 +158,7 @@ def search(request: Searches):
                                 emit(run_id,'profile_loaded',started,persistent=mode=='persistent',query_index=query_index,sort=sort,cookie_count=len(context.cookies()))
                                 emit(run_id,'browser_ready',started,launch_mode=os.environ.get('LEBONCOIN_BROWSER_MODE','normal'),version=context.browser.version,display_ready=Path('/tmp/.X11-unix/X99').exists())
                                 page=context.pages[0] if context.pages else context.new_page()
-                            tracker=PageTracker()
+                            tracker=PageTracker(query.games_only)
                             for page_number in range(1,request.pages+1):
                                 if time.monotonic() >= deadline:
                                     emit(run_id,'deadline_exceeded',started,pages_fetched=len(coverage))
@@ -194,7 +197,7 @@ def search(request: Searches):
                                         challenge=inspect_challenge(page)
                                     handler=choose_handler(challenge['challenge_kind'],enabled)
                                     emit(run_id,'automatic_check_finished',started,handler=handler,**challenge)
-                                    if not challenge['challenge_blocking'] and page.locator('a[href*="/ad/jeux_video/"]:visible').count():status=200
+                                    if not challenge['challenge_blocking'] and page.locator(listing_selector(query.games_only)+':visible').count():status=200
                                 if handler in ('slider','image_slider') and status!=429:
                                     phase='interactive_challenge'
                                     solver=attempt_slide if handler=='slider' else attempt_image_slider
@@ -207,7 +210,7 @@ def search(request: Searches):
                                 if challenge['challenge_blocking']:
                                     return fail('challenge',f"{query.name}: challenge {challenge['challenge_kind']} on {sort} page {page_number}; handler {handler}; diagnostics {run_id}.",86400)
                                 phase='extraction'
-                                selector = 'a[href*="/ad/jeux_video/"]'
+                                selector = listing_selector(query.games_only)
                                 try:
                                     page.locator(selector).first.wait_for(timeout=8000)
                                 except Exception:
@@ -224,7 +227,7 @@ def search(request: Searches):
                                         if not other_category:
                                             raise SkipSearch(f"{query.name}: no cards and no confirmed empty-results page on {sort} page {page_number}; diagnostics {run_id}; needs review.")
                                         summary['other_category']=True
-                                rows = page.locator(selector).evaluate_all("""links => links.slice(0,200).map(a => {
+                                rows = page.locator(selector).evaluate_all("""(links, selector) => links.slice(0,200).map(a => {
                                     const article = a.closest('article');
                                     const readText = node => {
                                         if (!node) return '';
@@ -247,7 +250,7 @@ def search(request: Searches):
                                              node = node.parentElement, depth += 1) {
                                             const candidate = readText(node);
                                             if (!candidate || candidate.length > 5000) continue;
-                                            const ids = new Set(Array.from(node.querySelectorAll('a[href*="/ad/jeux_video/"]'))
+                                            const ids = new Set(Array.from(node.querySelectorAll(selector))
                                                 .map(link => new URL(link.href).pathname));
                                             if (ids.size !== 1) continue;
                                             if (!fallback) fallback = candidate;
@@ -256,7 +259,7 @@ def search(request: Searches):
                                         if (!text) text = fallback;
                                     }
                                     return {url:a.href, title:(article?.getAttribute('aria-label') || '').trim(), text:text.slice(0,5000)};
-                                })""")
+                                })""",selector)
                                 emit(run_id,'cards_extracted',started,query_index=query_index,sort=sort,page_number=page_number,
                                      count=len(rows),empty_text_count=sum(not row.get('text','').strip() for row in rows))
                                 reason=tracker.collect(rows,items)

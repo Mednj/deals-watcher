@@ -10,14 +10,14 @@ import time
 from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import BackgroundTasks, FastAPI, Request, HTTPException
 from fastapi.responses import RedirectResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import api, db, service, sources
+from . import api, db, recovery, service, sources
 from .models import Watch, Listing, SOURCES, CENTRES, cents
 
 ROOT=Path(__file__).parent
@@ -28,7 +28,7 @@ with db.connect() as conn:
         db.setting(conn,'session_key',secrets.token_hex(32))
     SECRET=db.settings(conn)['session_key']
 
-app=FastAPI(title='PS5 Deal Watcher',docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='Deals Watcher',docs_url=None,redoc_url=None,openapi_url=None)
 app.include_router(api.router)
 app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')
 templates=Jinja2Templates(directory=ROOT/'templates')
@@ -53,7 +53,8 @@ def current_user(request):
 @app.middleware('http')
 async def require_account(request,call_next):
     path=request.url.path
-    public=path.startswith('/static/') or path.startswith('/health/') or path in ('/login','/api/deals') # The API checks its own token.
+    # The API checks its own key.
+    public=path.startswith('/static/') or path.startswith('/health/') or path in ('/login','/forgot-password','/reset-password','/api/deals')
     if not public and not os.environ.get('APP_AUTH_DISABLED_FOR_TESTS'):
         user=current_user(request)
         if not user:
@@ -113,7 +114,7 @@ def worker_health():
 def login_page(request:Request):
     if current_user(request):return redirect('/account/password' if current_user(request)['must_change_password'] else '/')
     request.session.setdefault('csrf',secrets.token_hex(24))
-    return templates.TemplateResponse(request=request,name='login.html',context={'request':request,'csrf':request.session['csrf'],'message':request.query_params.get('message','')})
+    return templates.TemplateResponse(request=request,name='login.html',context={'request':request,'csrf':request.session['csrf'],'message':request.query_params.get('message',''),'recovery':recovery.enabled()})
 
 @app.post('/login')
 async def login(request:Request):
@@ -133,6 +134,36 @@ async def login(request:Request):
     request.session.clear();request.session['user_id']=user['id'];request.session['session_version']=user['session_version'];request.session['csrf']=secrets.token_hex(24)
     return redirect('/account/password' if user['must_change_password'] else '/')
 
+def account_page(request,name):
+    request.session.setdefault('csrf',secrets.token_hex(24))
+    return templates.TemplateResponse(request=request,name=name,context={'request':request,'csrf':request.session['csrf'],'message':request.query_params.get('message','')})
+
+@app.get('/forgot-password')
+def forgot_page(request:Request):
+    return account_page(request,'forgot.html') if recovery.enabled() else redirect('/login','Password recovery is not configured on this server.')
+
+@app.post('/forgot-password')
+async def forgot(request:Request,background:BackgroundTasks):
+    data=await form(request)
+    background.add_task(recovery.request_link,str(data.get('identifier',''))[:254])
+    # The same answer for every name: it must not reveal which accounts exist.
+    return account_message('/login','If this account can be recovered, a link is on its way. It works for 30 minutes.',background)
+
+def account_message(path,message,background):
+    response=redirect(path,message);response.background=background
+    return response
+
+@app.get('/reset-password')
+def reset_page(request:Request):return account_page(request,'reset.html')
+
+@app.post('/reset-password')
+async def reset_password(request:Request):
+    data=await form(request);password=str(data.get('password',''))
+    if len(password)<12 or password!=str(data.get('confirm','')):return redirect('/reset-password','Passwords must match and have at least 12 characters. Open the link again.')
+    if not recovery.reset(str(data.get('token','')),password):return redirect('/reset-password','This link has expired or was already used.')
+    request.session.clear()
+    return redirect('/login','Password changed. Sign in with your new password.')
+
 @app.post('/logout')
 async def logout(request:Request):
     await form(request);request.session.clear();return redirect('/login')
@@ -149,6 +180,7 @@ async def password_change(request:Request):
     if len(password)<12 or password!=confirm:return redirect('/account/password','Use a matching password with at least 12 characters.')
     with db.connect() as conn:
         conn.execute('UPDATE users SET password_hash=?,must_change_password=0,session_version=session_version+1 WHERE id=?',(db.hash_password(password),user['id']))
+        recovery.forget_links(conn,user['id'])
         version=conn.execute('SELECT session_version FROM users WHERE id=?',(user['id'],)).fetchone()[0]
     request.session.clear();request.session['user_id']=user['id'];request.session['session_version']=version;request.session['csrf']=secrets.token_hex(24)
     return redirect('/','Password updated.')
@@ -223,7 +255,7 @@ def new_watch(request:Request):
     user=current_user(request)
     with db.connect() as conn:
         cfg=db.user_settings(conn,user['id']);token,chat=service.telegram_credentials(conn,user['id'])
-    watch=Watch(name='New watch',max_cents=1500,interval_minutes=int(cfg['default_interval']),timezone=cfg['timezone']).model_dump()
+    watch=Watch(kind='product',name='New watch',max_cents=5000,interval_minutes=int(cfg['default_interval']),timezone=cfg['timezone']).model_dump()
     watch['name']=''
     return render(request,'watch.html',watch=watch,watch_id=None,start_value='',end_value='',telegram_ready=bool(token and chat))
 
@@ -249,7 +281,7 @@ def timestamp(value,zone):
 
 def watch_from_form(data):
     zone=str(data.get('timezone','Europe/Paris'))
-    return Watch(qualification=str(data.get('qualification','name-price')),name=data['name'],aliases=[s.strip() for s in str(data.get('aliases','')).split(',') if s.strip()],excluded=[s.strip() for s in str(data.get('excluded','')).split(',') if s.strip()],edition=str(data.get('edition','')),language=str(data.get('language','')),max_cents=cents(str(data['budget'])),basis=data['basis'],condition=data['condition'],sources=data.getlist('sources'),delivery='delivery' in data,pickup='pickup' in data,centres=data.getlist('centres'),radius_km=int(data['radius_km']),interval_minutes=int(data['interval_minutes']),timezone=zone,start_at=timestamp(str(data.get('start_at','')),zone),end_at=timestamp(str(data.get('end_at','')),zone),checking_start=data['checking_start'],checking_end=data['checking_end'],ps4_upgrade='ps4_upgrade' in data,bundles='bundles' in data,notify_drops='notify_drops' in data,active='active' in data)
+    return Watch(kind=str(data.get('kind','ps5-game')),min_cents=cents(str(data.get('min_price') or '0')),qualification=str(data.get('qualification','name-price')),name=data['name'],aliases=[s.strip() for s in str(data.get('aliases','')).split(',') if s.strip()],excluded=[s.strip() for s in str(data.get('excluded','')).split(',') if s.strip()],edition=str(data.get('edition','')),language=str(data.get('language','')),max_cents=cents(str(data['budget'])),basis=data['basis'],condition=data['condition'],sources=data.getlist('sources'),delivery='delivery' in data,pickup='pickup' in data,centres=data.getlist('centres'),radius_km=int(data['radius_km']),interval_minutes=int(data['interval_minutes']),timezone=zone,start_at=timestamp(str(data.get('start_at','')),zone),end_at=timestamp(str(data.get('end_at','')),zone),checking_start=data['checking_start'],checking_end=data['checking_end'],ps4_upgrade='ps4_upgrade' in data,bundles='bundles' in data,notify_drops='notify_drops' in data,active='active' in data)
 
 @app.post('/watches/save')
 async def save_watch(request:Request):
@@ -301,7 +333,8 @@ async def check_now(request:Request):
 def deals(request:Request):
     user=current_user(request)
     state=request.query_params.get('state','all');source=request.query_params.get('source','all')
-    game=request.query_params.get('game','all');review=request.query_params.get('review','all')
+    # 'game' keeps older bookmarks working.
+    selected=request.query_params.get('watch') or request.query_params.get('game','all');review=request.query_params.get('review','all')
     sort=request.query_params.get('sort','newest')
     history=request.query_params.get('history','6m')
     if history not in ('6m','1y','2y','all'):history='6m'
@@ -336,11 +369,13 @@ def deals(request:Request):
         listing=json.loads(row['data'])
         if source!='all' and listing['source']!=source:continue
         watch_data=json.loads(row['watch'])
-        if game!='all' and str(row['watch_id'])!=game:continue
+        if selected!='all' and str(row['watch_id'])!=selected:continue
         uncertain=[]
-        if listing.get('platform')=='unknown':uncertain.append('platform')
+        is_game=watch_data.get('kind','ps5-game')=='ps5-game'
+        if not is_game:pass
+        elif listing.get('platform')=='unknown':uncertain.append('platform')
         elif listing.get('platform') in ('ps5','ps4-upgrade') and listing.get('provenance')!='manual entry':uncertain.append('platform reported by listing')
-        if listing.get('physical') is not True:uncertain.append('physical disc')
+        if is_game and listing.get('physical') is not True:uncertain.append('physical disc')
         if listing.get('delivery') is None:uncertain.append('delivery availability')
         if listing.get('delivery') is True and listing.get('shipping_cents') is None:uncertain.append('delivery cost')
         if listing.get('fees_cents') is None:uncertain.append('buyer fees')
@@ -368,9 +403,9 @@ def deals(request:Request):
                 chart.append({'x':round(x,1),'y':round(y,1),'at':point['at'],'price':point['price_cents']})
         needs_review=bool(uncertain) or row['state']=='candidate'
         if review=='yes' and not needs_review:continue
-        items.append({**dict(row),**listing,'watch_name':watch_data['name'],'watch_budget':watch_data['max_cents'],'watch_basis':watch_data['basis'],'watch_effective_basis':'item price only' if watch_data['qualification']=='name-price' else watch_data['basis'],'watch_qualification':watch_data['qualification'],'safe_image':safe_image,'uncertainties':list(dict.fromkeys(uncertain)),'needs_review':needs_review,'history_points':chart,'history_polyline':' '.join(f"{p['x']},{p['y']}" for p in chart),'history_low':low,'history_from':points[0]['at'] if points else None,'history_to':points[-1]['at'] if points else None})
+        items.append({**dict(row),**listing,'watch_name':watch_data['name'],'is_game':is_game,'watch_budget':watch_data['max_cents'],'watch_basis':watch_data['basis'],'watch_effective_basis':'item price only' if watch_data['qualification']=='name-price' else watch_data['basis'],'watch_qualification':watch_data['qualification'],'safe_image':safe_image,'uncertainties':list(dict.fromkeys(uncertain)),'needs_review':needs_review,'history_points':chart,'history_polyline':' '.join(f"{p['x']},{p['y']}" for p in chart),'history_low':low,'history_from':points[0]['at'] if points else None,'history_to':points[-1]['at'] if points else None})
     items.sort(key=lambda x:(x['total_cents'] is None,x['total_cents'] if x['total_cents'] is not None else x['item_cents']) if sort=='price' else -x['first_at'])
-    return render(request,'deals.html',items=items,state=state,source=source,sort=sort,game=game,review=review,history=history,watches=watches)
+    return render(request,'deals.html',items=items,state=state,source=source,sort=sort,selected=selected,review=review,history=history,watches=watches)
 
 @app.post('/deals/{watch_id}/{listing_id}/hide')
 async def hide(request:Request,watch_id:int,listing_id:int):
@@ -387,7 +422,7 @@ def source_page(request:Request):
             status=row['status']
             label=('Challenged' if status in ('challenge','blocked') else 'Format changed' if status=='format-change' else ('Healthy · no results' if latest['count']==0 else 'Healthy · results') if latest and status in ('verified working','experimental') else 'Experimental · not checked' if status=='experimental' else 'Not checked' if not latest else status.replace('-',' ').title())
             rows.append({**dict(row),'health_label':label,'health_kind':'bad' if status in ('challenge','blocked','format-change') else 'good' if status in ('verified working','experimental') else 'warning'})
-    return render(request,'sources.html',rows=rows,minimums=sources.MIN_INTERVAL,urls={'dealabs':'https://www.dealabs.com/groupe/jeux-playstation-5','leboncoin':'https://www.leboncoin.fr/c/jeux_video/console_brand%3Asony%2Bconsole_model%3Aps5','vinted':'https://www.vinted.fr/catalog/3026','easycash':sources.URLS['easycash']})
+    return render(request,'sources.html',rows=rows,minimums=sources.MIN_INTERVAL,urls={'dealabs':'https://www.dealabs.com/','leboncoin':'https://www.leboncoin.fr/','vinted':'https://www.vinted.fr/','easycash':sources.URLS['easycash']})
 
 @app.post('/sources/{source}/toggle')
 async def source_toggle(request:Request,source:str):
@@ -418,14 +453,16 @@ def activity(request:Request):
     return render(request,'activity.html',runs=runs,events=events,check_stats=check_stats,delivery_stats=delivery_stats)
 
 @app.get('/settings')
-def settings_page(request:Request):
+def settings_page(request:Request):return show_settings(request)
+
+def show_settings(request,agent_key=''):
     user=current_user(request)
     with db.connect() as conn:
         cfg=db.user_settings(conn,user['id']);token,chat=service.telegram_credentials(conn,user['id'])
-        configured=db.user_settings(conn,user['id'])
+        configured=db.user_settings(conn,user['id']);recovery_email=recovery.email_for(conn,user)
     safe={k:v for k,v in cfg.items() if k in ('timezone','default_interval','quiet_start','quiet_end','retention_days')}
     env_fallback=user['role']=='admin' and not configured.get('telegram_token') and not configured.get('telegram_chat') and bool(os.environ.get('TELEGRAM_BOT_TOKEN') and os.environ.get('TELEGRAM_CHAT_ID'))
-    return render(request,'settings.html',config=safe,telegram_ready=bool(token and chat),env_telegram=env_fallback)
+    return render(request,'settings.html',config=safe,telegram_ready=bool(token and chat),env_telegram=env_fallback,recovery_email=recovery_email,smtp_ready=recovery.smtp_ready(),agent_connected=api.KEY in configured,agent_key=agent_key,app_url=recovery.public_url() or str(request.base_url).rstrip('/'))
 
 @app.post('/settings')
 async def settings_save(request:Request):
@@ -440,14 +477,26 @@ async def settings_save(request:Request):
             if value:datetime.strptime(value,'%H:%M')
         token=str(data.get('telegram_token','')).strip();chat=str(data.get('telegram_chat','')).strip()
         if token and (':' not in token or any(c.isspace() for c in token)):raise ValueError()
-    except Exception:return redirect('/settings','Check timezone, intervals, quiet hours and Telegram details.')
+        email=str(data.get('recovery_email','')).strip()
+        if email and not recovery.valid_email(email):raise ValueError()
+    except Exception:return redirect('/settings','Check timezone, intervals, quiet hours, recovery email and Telegram details.')
     with db.connect() as conn:
         for key,value in [('timezone',zone),('default_interval',interval),('retention_days',retention),('quiet_start',start),('quiet_end',end)]:db.user_setting(conn,user['id'],key,value)
+        if 'recovery_email' in data:db.user_setting(conn,user['id'],'recovery_email',email)
         if token:db.user_setting(conn,user['id'],'telegram_token',token)
         if chat:db.user_setting(conn,user['id'],'telegram_chat',chat)
         if 'clear_telegram' in data:
             conn.execute("DELETE FROM user_settings WHERE user_id=? AND key IN ('telegram_token','telegram_chat')",(user['id'],))
     return redirect('/settings','Settings saved. Secrets are never shown in the dashboard.')
+
+@app.post('/settings/agent-key')
+async def agent_key(request:Request):
+    data=await form(request);user=current_user(request)
+    if 'remove' in data:
+        with db.connect() as conn:conn.execute('DELETE FROM user_settings WHERE user_id=? AND key=?',(user['id'],api.KEY))
+        return redirect('/settings','The AI agent is disconnected.')
+    # Shown in this answer only: afterwards the app keeps nothing but its hash.
+    return show_settings(request,api.new_key(user['id']))
 
 @app.post('/settings/test')
 async def telegram_test(request:Request):
@@ -456,7 +505,7 @@ async def telegram_test(request:Request):
         config=db.user_settings(conn,user['id'])
         if time.time()-float(config.get('telegram_test_at',0))<60:return redirect('/settings','Wait one minute between test messages.')
         db.user_setting(conn,user['id'],'telegram_test_at',time.time());token,chat=service.telegram_credentials(conn,user['id'])
-    success,detail,_=service.send_telegram(token,chat,'PS5 Deal Watcher · TEST notification\nYour Telegram destination is connected. This is not a deal alert.')
+    success,detail,_=service.send_telegram(token,chat,'Deals Watcher · TEST notification\nYour Telegram destination is connected. This is not a deal alert.')
     return redirect('/settings',detail)
 
 @app.get('/import')

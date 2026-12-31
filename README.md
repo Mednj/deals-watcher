@@ -1,8 +1,8 @@
-# PS5 Deal Watcher
+# Deals Watcher
 
 Version 0.1.0 · personal local evaluation · English dashboard · France
 
-A self-hosted dashboard for physical PS5 games you choose, with individual budgets, schedules, delivery and pickup rules, review candidates, source health, and Telegram alerts. Pickup areas default to Lyon/Villeurbanne and Mantes-la-Jolie/Magnanville/Mantes-la-Ville, with a configurable radius around each centre.
+A self-hosted dashboard that watches French sites for anything you want to buy: a vacuum cleaner, a phone, a bike, a PS5 game. Each watch has its own price range, schedules, delivery and pickup rules, review candidates, source health, and Telegram alerts. Pickup areas default to Lyon/Villeurbanne and Mantes-la-Jolie/Magnanville/Mantes-la-Ville, with a configurable radius around each centre.
 
 ## Start locally
 
@@ -16,8 +16,8 @@ docker compose up -d --build
 
 Or run `scripts/start-local.ps1`. Open **http://127.0.0.1:8765**. Both services restart automatically while Docker is running; the PC must remain awake for monitoring. No active watches or demo deals are seeded.
 
-1. Create a watch for a specific game and a budget.
-2. Open Sources to see actual support. Enable Easy Cash only if you want its experimental review candidates.
+1. Create a watch: what you want, the most you would pay and, optionally, a minimum price that skips accessories.
+2. Open Sources to see actual support. Easy Cash covers PS5 games only; enable it if you want its experimental review candidates.
 3. Configure Telegram in Settings, save, and click Send Telegram test. Do not paste tokens into chats or source code.
 4. Use Deals for matches and Activity for runs and the persistent outbox.
 
@@ -27,10 +27,10 @@ The default port binds only to this PC's loopback address. A fresh local databas
 
 | Source | Implementation | Practical coverage |
 | --- | --- | --- |
-| Dealabs | Public PS5 RSS, verified live from the local Docker environment | Recent feed entries, usually 20–30 items, not an exhaustive search. Disc, shipping, fees, edition and stock often need review. |
-| Easy Cash | Experimental public catalogue parser; disabled by default | First page only, currently 30 references. Aggregate “from” prices stay candidates and cannot trigger alerts. No private offer endpoint is fetched. |
-| Leboncoin | Experimental headed Chromium service in Docker | Up to five cheapest and five newest result pages per game/alias query, with duplicate pages and listings removed. Processes up to 4 distinct searches per pass and rotates through larger watch sets over successive successful checks. Empty/repeated pages stop early. Bounded coverage, not a full-site crawl. Disabled by default; no long-term reliability guarantee. |
-| Vinted | Experimental anonymous catalogue searches for configured games | First 24 cheapest plus 24 newest results per game/alias, deduplicated. Processes up to 8 distinct searches per pass and rotates through larger watch sets over successive successful checks. Item prices only; disc and delivery costs require review. Disabled by default. |
+| Dealabs | Public RSS: the hot-deals feed for product watches, the PS5 feed for PS5 game watches | Recent feed entries, not an exhaustive search. Deals that never became hot are not seen for product watches. Shipping, fees and stock often need review. |
+| Easy Cash | Experimental public catalogue parser for PS5 games only; disabled by default | First page only, currently 30 references. Aggregate “from” prices stay candidates and cannot trigger alerts. No private offer endpoint is fetched. |
+| Leboncoin | Experimental headed Chromium service in Docker | Up to five cheapest and five newest result pages per name/alias query, in every category (video games only for PS5 game watches), with duplicate pages and listings removed. Processes up to 4 distinct searches per pass and rotates through larger watch sets over successive successful checks. Empty/repeated pages stop early. Bounded coverage, not a full-site crawl. Disabled by default; no long-term reliability guarantee. |
+| Vinted | Experimental anonymous catalogue searches for each watch | First 24 cheapest plus 24 newest results per name/alias, deduplicated. Processes up to 8 distinct searches per pass and rotates through larger watch sets over successive successful checks. Item prices only; condition and delivery costs require review. Disabled by default. |
 
 See [SOURCES.md](SOURCES.md) for dated evidence and tested methods. Feed access does **not** guarantee a qualifying all-in alert: incomplete prices and formats deliberately stay candidates. The app does not infer zero fees from silence. A manually entered real offer with confirmed costs and format can qualify and trigger Telegram.
 
@@ -39,9 +39,10 @@ Email/native-alert ingestion is not implemented in this version. No source crede
 ## Watches and matching
 
 - Create, edit, duplicate, pause, resume and delete watches. Duplicates are paused.
-- Game name, comma-separated aliases, edition/language preferences, excluded terms, new/used condition, bundles and explicit PS4-upgrade opt-in.
+- Two types of watch. **Any product** is searched exactly as you write it, in all categories. **PS5 game on disc** adds “PS5” to the search and keeps the platform, disc, edition, language and PS4-upgrade rules. Watches created before this version stay PS5 game watches; edit one to change its type.
+- Name, comma-separated aliases, minimum price, maximum budget, excluded terms, new/used condition and bundles. The minimum price also narrows the Leboncoin and Vinted searches, so cheap accessories do not fill the result pages.
 - All-in budget by default: item + known delivery + known mandatory fees. Eligible pickup has a separate item + pickup-fees total. Blank costs are unknown, not zero.
-- Titles normalize case, accents, apostrophes and punctuation. Wrong sequel numbers, digital/account/accessory/empty-case titles are excluded. Extra subtitle wording and uncertain disc/edition details need review. Matching is intentionally conservative and can need explicit aliases.
+- Titles normalize case, accents, apostrophes and punctuation. The name must appear as written in the title. For PS5 games in detailed mode, wrong sequel numbers and digital/account/accessory/empty-case titles are excluded, and extra subtitle wording and uncertain disc/edition details need review. Matching is intentionally conservative and can need explicit aliases.
 - Pickup is a geographic radius from Lyon centre (45.7640, 4.8357) and/or Mantes-la-Jolie centre (48.9900, 1.7160). No geocoder sends your location elsewhere. A manually recorded listing needs coordinates for confident pickup qualification.
 - Each watch has start/end times, checking hours and an IANA timezone. Equal checking-hour boundaries mean all day. Spring DST times that do not exist are rejected. Ambiguous autumn times use the first occurrence.
 - Five-minute watch checks by default. Source fetch minimums are 5 minutes for Dealabs, Vinted and Leboncoin and 4 hours for Easy Cash; these are conservative app limits, not published permission or guaranteed quotas. Shared source checks serve all due watches. Check now respects limits, dates, pauses and checking hours.
@@ -51,25 +52,24 @@ Email/native-alert ingestion is not implemented in this version. No source crede
 
 An AI agent can read the current deals through a small MCP server. It is read-only: the agent can list deals, not change watches, contact sellers or buy.
 
-1. Set `DEALS_API_TOKEN` to at least 32 random characters (`openssl rand -hex 32`) and restart. Without it, `/api/deals` answers 404. `DEALS_API_USER` chooses whose deals are shared, `admin` by default.
-2. On the computer that runs the agent: `python -m pip install -r mcp-server/requirements.txt`
-3. Add the server to the agent's configuration, for example in Claude Desktop:
+1. In **Settings, AI agent**, click **Create a key** and copy it. It is shown once. Each account has its own key, which only reads that account's deals.
+2. For [Agent Pay Guard](https://github.com/Mednj/agent-pay-guard), save this app's address as `DEALS_URL` and the key as `DEALS_TOKEN`. The agent can then propose a deal, and you approve a maximum price. It pays with test money only: the real purchase stays yours to make, on the seller's page.
+
+To let an agent list deals without Agent Pay Guard, run `python -m pip install -r mcp-server/requirements.txt` and add the MCP server to its configuration, for example in Claude Desktop:
 
 ```json
 {
   "mcpServers": {
-    "ps5-deal-watcher": {
+    "deals-watcher": {
       "command": "python",
-      "args": ["C:\\path\\to\\ps5-deal-watcher\\mcp-server\\server.py"],
-      "env": { "DEAL_WATCHER_URL": "http://127.0.0.1:8765", "DEAL_WATCHER_TOKEN": "<the token>" }
+      "args": ["C:\\path\\to\\deals-watcher\\mcp-server\\server.py"],
+      "env": { "DEALS_URL": "https://deals.example.com", "DEALS_TOKEN": "<the key>" }
     }
   }
 }
 ```
 
-The feed has qualified matches of active watches, seen in the last 6 hours, without seller descriptions or locations. The token travels in a header, so use HTTPS, a VPN or the same computer.
-
-[Agent Pay Guard](https://github.com/Mednj/agent-pay-guard) reads the same feed, so an agent can propose one of these deals and you approve a maximum price. It pays with test money only: the real purchase stays yours to make, on the seller's page.
+The feed has qualified matches of active watches, seen in the last 6 hours, without seller descriptions or locations. The key travels in a header, so use HTTPS, a VPN or the same computer.
 
 ## Telegram
 
@@ -80,6 +80,12 @@ Optional `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` environment variables can s
 Alerts contain the source, title, item/shipping/fees/total, condition, location, reason, and original link. First qualification alerts once; further alerts require a strictly lower qualifying price if enabled. Events and attempts survive restarts. Failed sends retry with backoff. Quiet-hour events are queued and re-matched before delivery; observations older than 6 hours wait for a new check or manual update.
 
 **Telegram delivery has a narrow duplicate possibility:** if Telegram accepts a message and the worker crashes before recording success, recovering the uncertain send can deliver it again. Telegram `sendMessage` has no application idempotency key. Normal polling/restarts do not create a fresh event for the same price.
+
+## Forgotten password
+
+“Forgot password?” on the sign-in page sends a one-time link that works for 30 minutes. It goes to the account's recovery email (Settings) and to its Telegram chat when connected. Using it signs out every device. The page gives the same answer whether or not the account exists, and an account gets at most 5 links an hour.
+
+It needs `PUBLIC_URL` (the HTTPS address of the app). Email also needs `SMTP_USERNAME` and `SMTP_PASSWORD`; the server defaults to Gmail, which requires an [app password](https://myaccount.google.com/apppasswords). With the GitHub deployment these two are Actions secrets: add them, then run the “CI and deploy” workflow once by hand. Until an address is saved in Settings, the admin's emails go to `ADMIN_EMAIL`, or `SMTP_USERNAME` if that is empty.
 
 ## Server manager handoff
 
@@ -161,6 +167,8 @@ Version 0.1.0 has one idempotent initial migration, schema version 1. No future 
 
 Use a private GitHub repository. Only the trusted `main` branch runs deployment jobs on the self-hosted runner; pull-request tests use GitHub-hosted runners. Anyone able to change workflow or Compose files on `main` can execute code with the runner's Docker access, which is effectively root access to that server. Keep repository write access limited to trusted maintainers and do not run pull-request jobs on the home-server runner.
 
+The Compose project, images, runner label and environment file keep the project's first name, `ps5-deal-watcher`. The Compose name prefixes the data volumes, so changing it would start the app with an empty database.
+
 Before enabling the workflow, configure the server runner with the label `ps5-deal-watcher`, make Docker available to its service account, and provision `/etc/ps5-deal-watcher.env` with mode `0600`. This file must remain outside the checkout and contains monitoring Telegram credentials (if used), bind address and port. User accounts live in the protected database volume. Do not commit `.env` or server data. The runner must check out the repository with `main` as its default branch. The workflow does not expose SSH to GitHub-hosted runners and does not store server passwords or SSH keys in GitHub Actions secrets.
 
 The deploy step leaves the previous data volumes intact. It reports a failed health check in Actions but does not automatically roll back code or database migrations; review the failed deployment and use the backup/restore procedure before any schema rollback.
@@ -181,7 +189,7 @@ python -m app.worker
 
 Set `DATA_DIR` to a private writable directory if needed. Production does not run test fixtures or demo seed data.
 
-Alert qualification defaults to game name (or explicit alias) plus advertised item price. Platform, physical format, edition, delivery and fees are displayed but do not block alerts. Source selection, availability, schedule and deduplication still apply. Detailed filters and evidence mode remains available per watch.
+Alert qualification defaults to the name (or explicit alias) plus advertised item price. Condition, delivery and fees (and platform and disc for PS5 games) are displayed but do not block alerts. Source selection, availability, schedule and deduplication still apply. Detailed filters and evidence mode remains available per watch.
 
 Leboncoin requires the additional internal `browser` Compose service (Chromium + Xvfb). It has no published port or access to the application data volume. Browser binaries increase image size and resource usage; reserve roughly 1 GB of RAM for evaluation. Local monitoring is experimental and may be blocked on another network.
 
@@ -206,7 +214,7 @@ Image-slider routing now supports a CPU-only silhouette matcher for readable sam
 Open http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale to watch the virtual display. The viewer is view-only and bound to host localhost. It is blank when no Chromium check is running; it is not a recording. No VNC port is published. BROWSER_VIEW_PORT can change the local port.
 
 ### Current Leboncoin adapter: ordinary Chromium + CDP
-Compose now uses LEBONCOIN_BROWSER_MODE=normal and LEBONCOIN_PROFILE_MODE=persistent, with the dedicated private /browser-data/app-profile in the browser-profile volume. Chromium is started directly, allowed to load the homepage, then Playwright attaches through a dynamic loopback-only CDP port. The same context serves cheapest/newest and multiple game queries. Browser and owned subprocess are closed after each check; cookies are retained. The viewer remains localhost-only and view-only. Existing source interval, matching and Telegram deduplication still apply.
+Compose now uses LEBONCOIN_BROWSER_MODE=normal and LEBONCOIN_PROFILE_MODE=persistent, with the dedicated private /browser-data/app-profile in the browser-profile volume. Chromium is started directly, allowed to load the homepage, then Playwright attaches through a dynamic loopback-only CDP port. The same context serves cheapest/newest and multiple queries. Browser and owned subprocess are closed after each check; cookies are retained. The viewer remains localhost-only and view-only. Existing source interval, matching and Telegram deduplication still apply.
 
 This local installation was seeded by copying the successful manual/test session into the app profile; references were preserved. The deployment ZIP contains no cookies or profiles. A new server starts with an empty profile and needs its own validation: local success does not establish access on another server or IP.
 

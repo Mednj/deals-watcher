@@ -29,10 +29,10 @@ CREATE INDEX IF NOT EXISTS observations_at ON observations(at);
 """
 
 SOURCE_SEED = [
- ('dealabs', 1, 'verified working', 'Public PS5 RSS feed; recent entries only. Shipping, disc format and availability may need review.'),
- ('leboncoin', 0, 'experimental', 'Headed Docker browser: cheapest and newest game searches. Enable to evaluate; access and coverage remain experimental.'),
- ('vinted', 0, 'experimental', 'Anonymous catalogue searches for configured games. Item-price candidates only; disc, delivery and fees require review. Enable to evaluate.'),
- ('easycash', 0, 'experimental', 'Public first catalogue page only; prices may be from several offers. Review candidates only. Enable to evaluate.'),
+ ('dealabs', 1, 'verified working', 'Public RSS feeds: hot deals, plus PS5 games. Recent entries only. Shipping and availability may need review.'),
+ ('leboncoin', 0, 'experimental', 'Headed Docker browser: cheapest and newest results for each watch. Enable to evaluate; access and coverage remain experimental.'),
+ ('vinted', 0, 'experimental', 'Anonymous catalogue searches for each watch. Item prices only; delivery and fees require review. Enable to evaluate.'),
+ ('easycash', 0, 'experimental', 'PS5 games only. Public first catalogue page only; prices may be from several offers. Review candidates only. Enable to evaluate.'),
 ]
 
 def path():
@@ -88,6 +88,8 @@ def init():
         for row in conn.execute('SELECT key,value FROM settings').fetchall():
             if row['key'] in ('timezone','default_interval','quiet_start','quiet_end','retention_days','telegram_token','telegram_chat'):
                 conn.execute('INSERT OR IGNORE INTO user_settings(user_id,key,value) VALUES(?,?,?)',(admin_id,row['key'],row['value']))
+        # Dealabs links carry tracking parameters that differ between feeds; the deal number identifies the deal.
+        conn.execute("UPDATE OR IGNORE listings SET external_id=substr(external_id,1,instr(external_id,'?')-1) WHERE source='dealabs' AND instr(external_id,'?')>1 AND external_id NOT LIKE 'manual-%'")
         conn.execute('CREATE INDEX IF NOT EXISTS watches_owner ON watches(owner_id,id)')
         conn.execute('CREATE INDEX IF NOT EXISTS listings_owner ON listings(owner_id,last_at)')
     try:

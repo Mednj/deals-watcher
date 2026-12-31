@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
 env_file="${WATCHER_ENV_FILE:-/etc/ps5-deal-watcher.env}"
-health_timeout="${DEPLOY_HEALTH_TIMEOUT_SECONDS:-240}"
+health_timeout="${DEPLOY_HEALTH_TIMEOUT_SECONDS:-360}"
 cd "$repo_root"
 
 if [[ ! -r "$env_file" ]]; then

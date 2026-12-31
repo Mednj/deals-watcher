@@ -6,9 +6,12 @@ from datetime import datetime, timezone
 import math
 import re
 import unicodedata
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from .models import Watch, Listing, CENTRES
+
+HOT_FEED = 'public hot-deals RSS feed'
 
 def normalize(text):
     text = unicodedata.normalize('NFKD', text.casefold()).replace('’', "'")
@@ -49,37 +52,52 @@ class Match:
     total: int | None = None
     route: str = ''
 
+def is_ps5_result(listing):
+    """Searches for other products share the listings table: keep them away from game watches."""
+    if listing.provenance == 'manual entry':
+        return True
+    if listing.source == 'leboncoin':
+        return urlsplit(listing.url).path.startswith('/ad/jeux_video/')
+    if listing.source == 'dealabs':
+        return listing.platform == 'ps5' or listing.provenance != HOT_FEED
+    return True
+
 def match(watch: Watch, listing: Listing):
     if listing.source not in watch.sources:
         return Match('excluded','Source not selected.')
+    game = watch.kind == 'ps5-game'
+    if game and not is_ps5_result(listing):
+        return Match('excluded','Not a PS5 game listing.')
     text = f'{listing.title} {listing.description}'
     title = normalize(listing.title)
     name = next((name for name in [watch.name,*watch.aliases] if phrase(name,listing.title)), None)
     if not name:
-        return Match('excluded','Game name or explicit alias not found in title.')
+        return Match('excluded','Name or explicit alias not found in title.')
     excluded_term=next((term for term in watch.excluded if term.strip() and phrase(term,text)),None)
     if excluded_term:
         return Match('excluded',f'Excluded term "{excluded_term}" matched the listing title or description.')
+    if listing.item_cents < watch.min_cents:
+        return Match('excluded','Advertised item price is below your minimum price.',listing.item_cents,'item')
     if watch.qualification == 'name-price':
         if listing.availability == 'unavailable':
             return Match('excluded','Source reports unavailable.')
         if listing.item_cents > watch.max_cents:
             return Match('over-budget','Advertised item price exceeds your budget.',listing.item_cents,'item')
-        return Match('qualified',f'Title matches {name}; advertised item price is within budget. Platform, disc, edition, delivery and fees are not qualification requirements.',listing.item_cents,'item')
+        return Match('qualified',f'Title matches {name}; advertised item price is within budget. {"Platform, disc, edition, delivery" if game else "Condition, delivery"} and fees are not qualification requirements.',listing.item_cents,'item')
     # Numbers and common subtitle/edition additions after the matched game need review.
     tail = title.split(normalize(name),1)[1].strip()
-    if re.match(r'^(?:[0-9]+|ii|iii|iv|v|vi|vii|viii|ix|x)(?: |$)',tail):
+    if game and re.match(r'^(?:[0-9]+|ii|iii|iv|v|vi|vii|viii|ix|x)(?: |$)',tail):
         return Match('excluded','Title appears to be a different sequel. Add its full name as a watch.')
     forbidden = ['digital','numerique','dematerialise','code de telechargement','download code','cle cd','cd key','compte','account','boite vide','empty case','boitier seul','sans disque','manette','controller','accessoire','season pass','dlc']
-    matched_forbidden=next((term for term in forbidden if phrase(term,text)),None)
+    matched_forbidden=next((term for term in forbidden if phrase(term,text)),None) if game else None
     if matched_forbidden:
         return Match('excluded',f'Excluded listing type "{matched_forbidden}" detected.')
-    if listing.physical is False:
+    if game and listing.physical is False:
         return Match('excluded','Listing is not a physical disc.')
     if listing.bundle or any(phrase(x,listing.title) for x in ['bundle','lot de','pack de']):
         if not watch.bundles:
             return Match('excluded','Bundles are disabled.')
-    if listing.platform == 'other' or (listing.platform == 'ps4-upgrade' and not watch.ps4_upgrade):
+    if game and (listing.platform == 'other' or (listing.platform == 'ps4-upgrade' and not watch.ps4_upgrade)):
         return Match('excluded','Wrong platform or PS4 upgrade not enabled.')
     if listing.availability == 'unavailable':
         return Match('excluded','Source reports unavailable.')
@@ -88,14 +106,14 @@ def match(watch: Watch, listing: Listing):
     if watch.condition != 'any' and listing.condition not in (watch.condition,'unknown'):
         return Match('excluded','Condition does not match.')
     reasons = []
-    if listing.platform == 'unknown': reasons.append('PS5 platform unconfirmed')
-    if listing.physical is None: reasons.append('physical disc unconfirmed')
+    if game and listing.platform == 'unknown': reasons.append('PS5 platform unconfirmed')
+    if game and listing.physical is None: reasons.append('physical disc unconfirmed')
     if watch.condition != 'any' and listing.condition == 'unknown': reasons.append('condition unconfirmed')
-    if watch.edition and not phrase(watch.edition,text): reasons.append('requested edition unconfirmed')
-    if watch.language and not phrase(watch.language,text): reasons.append('requested language unconfirmed')
+    if game and watch.edition and not phrase(watch.edition,text): reasons.append('requested edition unconfirmed')
+    if game and watch.language and not phrase(watch.language,text): reasons.append('requested language unconfirmed')
     if listing.price_kind != 'exact': reasons.append(f'{listing.price_kind} price requires checking')
     editions = ['deluxe','ultimate','collector','gold edition','complete edition','goty','remastered','remake']
-    if not watch.edition and any(phrase(e,listing.title) and not phrase(e,name) for e in editions):
+    if game and not watch.edition and any(phrase(e,listing.title) and not phrase(e,name) for e in editions):
         reasons.append('edition differs from the watch title')
     # Strict title matching is conservative: unrecognised trailing subtitle text stays for review.
     remainder = tail
@@ -103,7 +121,7 @@ def match(watch: Watch, listing: Listing):
         remainder = re.sub(r'\b'+token+r'\b',' ',remainder)
     if watch.edition: remainder = remainder.replace(normalize(watch.edition),'')
     if watch.language: remainder = remainder.replace(normalize(watch.language),'')
-    if remainder.strip(): reasons.append('additional title wording needs review')
+    if game and remainder.strip(): reasons.append('additional title wording needs review')
     routes = []
     pickup_possible = False
     if watch.pickup and listing.pickup:
@@ -135,7 +153,7 @@ def match(watch: Watch, listing: Listing):
         return Match('over-budget',f'Known {route} total is above your budget.',total,route)
     if total is None and listing.item_cents > watch.max_cents:
         return Match('over-budget','Item price alone exceeds your budget.',None,route)
-    evidence = f'Title matches {name}; platform {listing.platform}; disc {listing.physical}; {route}.'
+    evidence = f'Title matches {name}; platform {listing.platform}; disc {listing.physical}; {route}.' if game else f'Title matches {name}; condition {listing.condition}; {route}.'
     if reasons:
         return Match('candidate',evidence + ' Review: ' + '; '.join(dict.fromkeys(reasons)) + '.',total,route)
     availability_note='Availability was marked confirmed during manual review.' if listing.availability=='confirmed' else 'Availability is source-reported or unverified, not independently confirmed.'

@@ -7,7 +7,7 @@ from . import db
 
 @dataclass(frozen=True)
 class QueryBatch:
-    queries: list[tuple[str, int]]
+    queries: list[tuple]
     total: int
     index: int
     count: int
