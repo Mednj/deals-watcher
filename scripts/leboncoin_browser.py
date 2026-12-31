@@ -258,7 +258,9 @@ def search(request: Searches):
                                         }
                                         if (!text) text = fallback;
                                     }
-                                    return {url:a.href, title:(article?.getAttribute('aria-label') || '').trim(), text:text.slice(0,5000)};
+                                    const photo = Array.from((article || a).querySelectorAll('img')).map(img => img.currentSrc || img.src)
+                                        .find(src => src.startsWith('https://img.leboncoin.fr/')) || '';
+                                    return {url:a.href, image:photo, title:(article?.getAttribute('aria-label') || '').trim(), text:text.slice(0,5000)};
                                 })""",selector)
                                 emit(run_id,'cards_extracted',started,query_index=query_index,sort=sort,page_number=page_number,
                                      count=len(rows),empty_text_count=sum(not row.get('text','').strip() for row in rows))

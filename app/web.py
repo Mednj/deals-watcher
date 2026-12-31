@@ -18,7 +18,7 @@ from pydantic import ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import api, db, feed, recovery, service, sources
-from .models import Watch, Listing, SOURCES, CENTRES, cents
+from .models import Watch, Listing, SOURCES, CENTRES, PHOTO_CSP, cents
 
 ROOT=Path(__file__).parent
 db.init()
@@ -88,7 +88,7 @@ async def security_headers(request,call_next):
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['Referrer-Policy']='no-referrer'
     response.headers['X-Frame-Options']='DENY'
-    response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://static-pepper.dealabs.com; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' "+PHOTO_CSP+"; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     response.headers['Cache-Control']='no-store'
     return response
 

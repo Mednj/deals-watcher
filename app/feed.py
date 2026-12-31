@@ -1,10 +1,10 @@
 """What the pages show: deals with their price position, source health and headline numbers."""
 import json
 from statistics import median
-from urllib.parse import urlsplit
 
 from . import db
 from .matching import normalize
+from .models import photo_url
 
 PAGE_SIZE = 30
 STATES = ('qualified', 'candidate', 'over-budget', 'excluded')
@@ -32,12 +32,6 @@ def uncertainties(listing, is_game):
     if not manual:
         found.append('The final price on the site')
     return found
-
-
-def safe_image(listing):
-    image = urlsplit(listing.get('image', ''))
-    ok = image.scheme == 'https' and image.hostname == 'static-pepper.dealabs.com' and not image.username and not image.password
-    return listing['image'] if ok else ''
 
 
 def price_history(conn, listing_ids, since):
@@ -101,7 +95,7 @@ def deals(conn, user_id, params, now):
             continue
         items.append({**listing, **{key: row[key] for key in ('watch_id', 'listing_id', 'state', 'reason', 'total_cents', 'route', 'first_at', 'last_at')},
                       'watch_name': watch['name'], 'budget': watch['max_cents'], 'is_game': is_game, 'by_item_price': watch['qualification'] == 'name-price',
-                      'to_check': to_check, 'photo': safe_image(listing), 'is_new': row['first_at'] > now - 86400})
+                      'to_check': to_check, 'photo': photo_url(listing['source'], listing.get('image')), 'is_new': row['first_at'] > now - 86400})
     if chosen['sort'] == 'price':
         items.sort(key=lambda item: item['item_cents'])
     elif chosen['sort'] == 'saving':

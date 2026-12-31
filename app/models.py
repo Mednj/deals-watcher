@@ -1,4 +1,5 @@
 from datetime import datetime
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 from urllib.parse import urlsplit
@@ -12,6 +13,10 @@ HOSTS = {'dealabs': {'www.dealabs.com', 'dealabs.com'},
          'leboncoin': {'www.leboncoin.fr', 'leboncoin.fr'},
          'vinted': {'www.vinted.fr', 'vinted.fr'},
          'easycash': {'bons-plans.easycash.fr', 'www.easycash.fr'}}
+# Where each site keeps its listing photos. The Content-Security-Policy allows these hosts and no others.
+PHOTO_HOSTS = {'dealabs': r'static-pepper\.dealabs\.com', 'leboncoin': r'img\.leboncoin\.fr',
+               'vinted': r'images\d*\.vinted\.net', 'easycash': r'xartdyafmb\.cloudimg\.io|cdn\.easycash\.fr'}
+PHOTO_CSP = 'https://static-pepper.dealabs.com https://img.leboncoin.fr https://*.vinted.net https://xartdyafmb.cloudimg.io https://cdn.easycash.fr'
 CENTRES = {'Lyon / Villeurbanne': (45.7640, 4.8357),
            'Mantes-la-Jolie / Magnanville / Mantes-la-Ville': (48.9900, 1.7160)}
 
@@ -29,6 +34,17 @@ def listing_url(source: str, url: str) -> str:
     if parts.scheme != 'https' or parts.hostname not in HOSTS.get(source, set()) or parts.username or parts.password or parts.port not in (None, 443):
         raise ValueError('Use an HTTPS listing URL on the selected source.')
     return url
+
+def photo_url(source: str, url) -> str:
+    """The photo's address when it is on the site's own image server, else nothing. A photo never blocks a listing."""
+    try:
+        parts = urlsplit(str(url or '').strip())
+        port = parts.port
+    except ValueError:
+        return ''
+    ok = (parts.scheme == 'https' and re.fullmatch(PHOTO_HOSTS.get(source, '(?!)'), parts.hostname or '')
+          and not parts.username and not parts.password and port in (None, 443) and len(parts.geturl()) <= 1000)
+    return parts.geturl() if ok else ''
 
 class Watch(BaseModel):
     # Watches saved before general products existed have no kind: they are all PS5 games.

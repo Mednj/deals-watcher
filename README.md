@@ -89,6 +89,8 @@ The design follows [Job Watcher](https://github.com/Mednj/job-watcher): dark and
 
 Type: Instrument Sans (OFL). Icons: Lucide (ISC). Both licences are in `app/static`.
 
+Listing photos come from the sites' own image servers, straight to your browser: the app stores only their address, and sends those servers no referrer. A listing without a photo, or whose photo was removed, shows the site's letters.
+
 ## Forgotten password
 
 “Forgot password?” on the sign-in page sends a one-time link that works for 30 minutes. It goes to the account's recovery email (Settings) and to its Telegram chat when connected. Using it signs out every device. The page gives the same answer whether or not the account exists, and an account gets at most 5 links an hour.
