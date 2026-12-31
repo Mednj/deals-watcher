@@ -79,7 +79,7 @@ Use the official [bot tutorial](https://core.telegram.org/bots/tutorial#obtain-y
 
 Optional `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` environment variables can send system-monitoring alerts and serve as a fallback for the admin's deal alerts. Other accounts always use their private credentials. Per-user deal-alert credentials and settings are stored in the SQLite volume. Protect the volume and backups.
 
-Alerts contain the source, title, item/shipping/fees/total, condition, location, reason, and original link. First qualification alerts once; further alerts require a strictly lower qualifying price if enabled. Events and attempts survive restarts. Failed sends retry with backoff. Quiet-hour events are queued and re-matched before delivery; observations older than 6 hours wait for a new check or manual update.
+Alerts show the listing's photo, which Telegram loads from the site. If it cannot, the same alert arrives as text. Alerts contain the source, title, item/shipping/fees/total, condition, location, reason, and original link. First qualification alerts once; further alerts require a strictly lower qualifying price if enabled. Events and attempts survive restarts. Failed sends retry with backoff. Quiet-hour events are queued and re-matched before delivery; observations older than 6 hours wait for a new check or manual update.
 
 **Telegram delivery has a narrow duplicate possibility:** if Telegram accepts a message and the worker crashes before recording success, recovering the uncertain send can deliver it again. Telegram `sendMessage` has no application idempotency key. Normal polling/restarts do not create a fresh event for the same price.
 

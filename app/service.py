@@ -9,7 +9,7 @@ import httpx
 
 from . import db
 from .matching import match, eligible, quiet, manual_check
-from .models import Listing, Watch
+from .models import Listing, Watch, photo_url
 
 def money(value):
     return 'Unknown' if value is None else f'€{value/100:.2f}'
@@ -57,13 +57,31 @@ def telegram_credentials(conn,user_id=None):
         return config.get('telegram_token',''),config.get('telegram_chat','')
     return os.environ.get('TELEGRAM_BOT_TOKEN','') or config.get('telegram_token',''),os.environ.get('TELEGRAM_CHAT_ID','') or config.get('telegram_chat','')
 
-def send_telegram(token,chat,message):
+CAPTION_LIMIT=1000 # Telegram allows 1024 characters under a photo.
+
+def caption(message):
+    """The message, shortened when needed. The link on the last line always stays whole."""
+    if len(message)<=CAPTION_LIMIT:return message
+    text,_,link=message.rpartition('\n')
+    room=CAPTION_LIMIT-len(link)-2
+    return f'{text[:room]}…\n{link}' if room>200 else ''
+
+def send_telegram(token,chat,message,photo=''):
     if not token or not chat:return False,'Telegram is not configured.',300
     # Do not log httpx exceptions: their URL includes the token.
     try:
-        with httpx.Client(timeout=15,trust_env=False) as client:
-            response=client.post(f'https://api.telegram.org/bot{token}/sendMessage',json={'chat_id':chat,'text':message,'link_preview_options':{'is_disabled':True}})
-            payload=response.json()
+        with httpx.Client(timeout=30 if photo else 15,trust_env=False) as client:
+            def call(method,body):
+                response=client.post(f'https://api.telegram.org/bot{token}/{method}',json={'chat_id':chat,**body})
+                return response,response.json()
+            short=caption(message) if photo else ''
+            if short:
+                response,payload=call('sendPhoto',{'photo':photo,'caption':short})
+            # A refused photo was not delivered, so the same alert goes out as text. Telegram may still
+            # manage to show the photo as a preview. Any other failure is retried later as usual.
+            if not short or response.status_code==400:
+                preview={'url':photo,'prefer_large_media':True,'show_above_text':True} if photo else {'is_disabled':True}
+                response,payload=call('sendMessage',{'text':message,'link_preview_options':preview})
             if response.status_code==200 and payload.get('ok'):return True,'Delivered.',0
             wait=int(payload.get('parameters',{}).get('retry_after',60))
             return False,f'Telegram rejected delivery (HTTP {response.status_code}). Check destination and bot access.',max(60,min(wait,86400))
@@ -102,7 +120,8 @@ def deliver(now=None,sender=send_telegram):
                 if now-l['last_at']>21600:
                     conn.execute("UPDATE events SET next_at=?,last_error='Waiting for a fresh observation.' WHERE id=?",(now+300,event['id']));continue
                 conn.execute("UPDATE events SET state='sending',next_at=? WHERE id=? AND state='pending'",(now+120,event['id']))
-            success,detail,retry=sender(token,chat,event['message'])
+            photo=photo_url(listing.source,listing.image)
+            success,detail,retry=sender(token,chat,event['message'],*([photo] if photo else []))
             with db.connect() as conn:
                 conn.execute('INSERT INTO attempts(event_id,at,success,detail) VALUES(?,?,?,?)',(event['id'],now,int(success),detail))
                 conn.execute('UPDATE events SET state=?,attempts=attempts+1,next_at=?,last_error=? WHERE id=?',('delivered' if success else 'pending',now+max(retry,min(86400,60*2**min(event['attempts'],10))),'' if success else detail,event['id']))

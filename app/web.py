@@ -18,7 +18,7 @@ from pydantic import ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import api, db, feed, recovery, service, sources
-from .models import Watch, Listing, SOURCES, CENTRES, PHOTO_CSP, cents
+from .models import Watch, Listing, SOURCES, CENTRES, PHOTO_CSP, cents, photo_url
 
 ROOT=Path(__file__).parent
 db.init()
@@ -447,7 +447,10 @@ async def telegram_test(request:Request):
         config=db.user_settings(conn,user['id'])
         if time.time()-float(config.get('telegram_test_at',0))<60:return redirect('/settings','Wait one minute between test messages.')
         db.user_setting(conn,user['id'],'telegram_test_at',time.time());token,chat=service.telegram_credentials(conn,user['id'])
-    success,detail,_=service.send_telegram(token,chat,'Deals Watcher · TEST notification\nYour Telegram destination is connected. This is not a deal alert.')
+        # The newest photo among this account's deals shows how real alerts look.
+        latest=conn.execute("SELECT l.source,json_extract(l.data,'$.image') image FROM matches m JOIN listings l ON l.id=m.listing_id JOIN watches w ON w.id=m.watch_id WHERE w.owner_id=? AND m.state='qualified' AND json_extract(l.data,'$.image')!='' ORDER BY l.last_at DESC LIMIT 1",(user['id'],)).fetchone()
+    photo=photo_url(latest['source'],latest['image']) if latest else ''
+    success,detail,_=service.send_telegram(token,chat,'Deals Watcher · TEST notification\nYour Telegram destination is connected. This is not a deal alert.',*([photo] if photo else []))
     return redirect('/settings',detail)
 
 @app.get('/import')
